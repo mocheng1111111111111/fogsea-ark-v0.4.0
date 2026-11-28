@@ -1,12 +1,12 @@
 'use strict';
 /* ---------------- 状态 ---------------- */
-const P={},res={wood:0,stone:0,crys:0};
+const P={},res={wood:0,stone:0,crys:0,crysP:0};
 const DECK={draw:[],hand:[],discard:[],max:5,recycle:0,uid:1};
 const S={mode:'menu',phase:'day',day:1,timeLeft:70,toSpawn:0,nightTotal:0,nightKilled:0,spawnT:0,
   speed:1,hitstop:0,launchT:0,overT:0,win:false,nightAmt:0,stats:null,hints:{},elapsed:0,combatT:0,
   aimUid:null,dragUid:null,dragMoved:false,dragStart:[0,0],dragPointerId:null,
   endless:false,endlessBase:null,settled:null,handDirty:true,dawnStep:0,dawnCards:[],dawnBless:[],dawnSigils:[],
-  fieldLevel:0,overflowWarned:false};
+  overflowWarned:false};
 const DAY_LEN=70,MAX_NIGHT=7,HAND_CAP=10,REC_CAP=50,FOE_CAP=44;
 /* 个人测试作弊码（仅个人测试用，不在页面呈现任何入口或文案）
    暂停时键入 l3131 切换：雾爆伤害 ×10（提升至 1000%）、范围 ×10（提升 1000%）。 */
@@ -32,18 +32,17 @@ function resetPlayer(){
     stacks:{},anim:0,hurtT:0,swingT:0});
 }
 function initRun(){
-  S.fieldLevel=0;fieldReveal=null;
   genWorld();
   builds=[];foes=[];shots=[];picks=[];parts=[];floats=[];slashes=[];ghosts=[];warns=[];
   spellShots.length=0;pendingHits.length=0;weaponRepeats.length=0;
   if(typeof FX!=='undefined')FX.clear();
   core.hp=core.max=TUNE.core.max;core.flash=0;core.beam=0;
   resetPlayer();
-  res.wood=24+20*save.bless.stock;res.stone=14+20*save.bless.stock;res.crys=4;
+  res.wood=24+20*save.bless.stock;res.stone=14+20*save.bless.stock;res.crys=4;res.crysP=0;
   Object.assign(S,{phase:'day',day:1,timeLeft:DAY_LEN,toSpawn:0,nightTotal:0,nightKilled:0,spawnT:0,
     hitstop:0,launchT:0,overT:0,win:false,nightAmt:0,elapsed:0,combatT:0,hints:{},aimUid:null,dragUid:null,
     dragMoved:false,dragStart:[0,0],dragPointerId:null,endless:false,endlessBase:null,settled:null,
-    handDirty:true,dawnStep:0,dawnCards:[],dawnBless:[],dawnSigils:[],fieldLevel:0,
+    handDirty:true,dawnStep:0,dawnSigils:[],
     stats:{kills:0,gathered:0,dmg:0,nights:0,level:1,played:0}});
   DECK.draw=[];DECK.hand=[];DECK.discard=[];DECK.max=5;DECK.recycle=0;DECK.uid=1;
   // 法杖开局：一张实体法术刻印卡直接进首槽，牌库不再生成同款
@@ -59,6 +58,8 @@ function initRun(){
   UI.toasts.innerHTML='';
   auPhase(false);refreshRes();renderHand();
   rebuildSolids();rebuildTileCost();fieldDirty=true;
+  if(typeof ambientInit==='function')ambientInit();
+  if(typeof lightInit==='function')lightInit();
 }
 function mkCard(id){
   if(!Object.prototype.hasOwnProperty.call(CDEFS,id)||CDEFS[id].weaponAttack)return null;
@@ -163,7 +164,7 @@ function rollRewards(n){
    const 对象只能原地恢复，禁止对 S/P/DECK/res 重新赋值。 */
 const S_SAVE_FIELDS=['mode','phase','day','timeLeft','toSpawn','nightTotal','nightKilled','spawnT','speed',
   'nightAmt','win','elapsed','combatT','stats','hints','endless','endlessBase','settled',
-  'dawnStep','dawnCards','dawnBless','dawnSigils','fieldLevel'];
+  'dawnStep','dawnCards','dawnBless','dawnSigils'];
 function _pickFields(src,keys){const out={};for(const k of keys)if(k in src)out[k]=src[k];return out;}
 function _clone(v){return JSON.parse(JSON.stringify(v));}
 
@@ -181,7 +182,7 @@ function captureSnapshot(){
   const cards=a=>a.map(c=>({uid:c.uid,id:c.id})).slice(0,400);
   const plain=(a,cap)=>a.map(o=>_clone(o)).slice(0,cap);
   return _clone({
-    seed,nodes:plain(nodes,FIELD.maxNodes),fogBlobs:plain(fogBlobs,40),
+    seed,nodes:plain(nodes,240),fogBlobs:plain(fogBlobs,40),
     S:sd,P:pd,res:_clone(res),
     DECK:{draw:cards(DECK.draw),hand:cards(DECK.hand),discard:cards(DECK.discard),
       max:DECK.max,recycle:DECK.recycle,uid:DECK.uid},
@@ -194,11 +195,8 @@ function _putArr(dst,src){dst.length=0;for(const x of src)dst.push(x);}
 function restoreSnapshot(s){
   if(!s||typeof s!=='object')return false;
   const d=_clone(s);
-  // 地形由 seed + 半径等级决定；nodes/fogBlobs 含随机摆放，必须覆盖 genWorld 重新掷出的结果
-  const lv=Number.isInteger(d.S&&d.S.fieldLevel)?clamp(d.S.fieldLevel,0,maxLevel()):0;
-  if(!d.S||typeof d.S!=='object')d.S={};
-  d.S.fieldLevel=lv;fieldReveal=null;
-  genWorld(d.seed,lv);
+  // 地形由 seed 完全决定；nodes/fogBlobs 含随机摆放，必须覆盖 genWorld 重新掷出的结果
+  genWorld(d.seed);
   _putArr(nodes,d.nodes.map(n=>_clone(n)));
   _putArr(fogBlobs,d.fogBlobs.map(b=>_clone(b)));
   rebuildSolids();rebuildTileCost();fieldDirty=true;
@@ -220,13 +218,24 @@ function restoreSnapshot(s){
     const c=sigSrc[i];return c&&isSigilId(c.id)?{uid:c.uid,id:c.id}:null;
   });
   _putObj(res,d.res);
+  // 旧存档没有紫晶字段：补 0，避免拾取时 NaN
+  for(const k of RES_KEYS)if(typeof res[k]!=='number')res[k]=0;
   _putObj(DECK,d.DECK);
   core.hp=d.core.hp;core.max=d.core.max;core.flash=0;core.beam=0;
   _putArr(builds,d.builds.map(o=>_clone(o)));
+  // 旧存档箭塔没有档位/攻击方式字段：补齐默认值，升级与连射状态不跨档残留
+  builds.forEach(b=>{if(b.type==='tower'){
+    b.lv=clamp(b.lv||1,1,3);if(!TOWER_MODES[b.mode])b.mode='single';
+    b.upT=0;b.upTo=0;b.atkT=0;b.burstLeft=0;b.burstT=0;b.burstDmg=0;
+  }});
   _putArr(foes,d.foes.map(o=>_clone(o)));
+  // 旧存档敌人没有后仰/死亡动画字段：补齐；尸体读档后重新播倒地淡出
+  foes.forEach(f=>{f.stagger=0;f.staggerAng=f.staggerAng||0;if(typeof f.deathT!=='number')f.deathT=f.dead?.5:0;});
+  resetMelee();   // 招式时间轴含 Set/目标引用，是瞬态，不跨档残留
   _putArr(warns,d.warns.map(o=>_clone(o)));
   _putArr(shots,d.shots.map(o=>_clone(o)));
-  nodes.forEach(n=>{n.shake=0;});
+  // 旧存档节点没有 size：仅兼容回填时按旧缩放阈值归档，新节点一律由配置掷出
+  nodes.forEach(n=>{n.shake=0;if(!n.size)n.size=n.s>=1.05?'large':'small';});
   cam.x=P.x;cam.y=P.y;cam.z=cam.tz=1.35;cam.shake=cam.sx=cam.sy=0;
   _putArr(picks,[]);_putArr(parts,[]);_putArr(floats,[]);_putArr(slashes,[]);_putArr(ghosts,[]);
   rebuildFoeGrid();fieldDirty=true;S.handDirty=true;

@@ -6,7 +6,7 @@
 <title>雾海方舟</title>
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@300;500;700&family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -84,6 +84,16 @@
     <div class="rzBack">返还 <b id="recycleBack">0%</b></div>
     <div class="rzHint">拖入 · 或选中后点击</div>
   </div>
+  <div id="towerPanel" class="panel" style="display:none" role="dialog" aria-label="箭塔控制">
+    <div class="tpHead">
+      <span class="tpIcon" id="tpIcon"></span>
+      <div class="tpTitle"><b id="tpName">箭塔</b><span id="tpSub">普通 · 耐久 95/95</span></div>
+      <button id="tpClose" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="tpModes" id="tpModes"></div>
+    <div class="tpDesc" id="tpDesc"></div>
+    <button class="tpUp" id="tpUp"></button>
+  </div>
 </div>
 
 <div id="dragCard"></div>
@@ -92,34 +102,27 @@
   <div id="stick"><div id="knob"></div></div>
   <button class="tBtn" id="btnDash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 3L4 14h6l-1 7 9-11h-6l1-7z"/></svg>冲刺</button>
   <button class="tBtn" id="btnNova"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8" opacity=".5"/></svg>雾爆</button>
+  <button class="tBtn" id="btnAtk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20L18 6M18 6l2-2-4 0-2 2M14 4l6 6"/></svg>蓄刺</button>
 </div>
 
 <div class="overlay show" id="menu">
   <div class="scrim"></div>
-  <div class="uiField" aria-hidden="true"><div class="uiGrid"></div><div class="uiScan"></div><div class="uiGlow" id="menuGlow"></div></div>
   <div id="menuPanel" data-view="title">
     <section class="menuView" data-view="title">
       <div class="menuHead">
-        <h1 id="gameTitle" aria-label="雾海方舟"><span class="glyph" style="--j:0">雾</span><span class="glyph" style="--j:1">海</span><span class="glyph" style="--j:2">方</span><span class="glyph" style="--j:3">舟</span></h1>
-        <div class="subtitle" id="gameSub"><span class="bar"></span><span>FOGSEA ARK</span></div>
+        <h1 id="gameTitle">雾海方舟</h1>
+        <div id="gameSub">孤灯不灭</div>
       </div>
       <div id="saveWarn" class="saveWarn" hidden>
         <b>存档异常</b>
         <span id="saveWarnText"></span>
         <button id="saveWarnAck" aria-label="知道了">知道了</button>
       </div>
-      <nav class="menuFoot menuList" id="menuList" aria-label="主菜单">
-        <span class="cursorMark" id="menuCursor" aria-hidden="true"></span>
-        <button class="menuRow primary" id="startBtn" style="--i:0">
-          <span class="mrNo">01</span><span class="mrRule"></span><span class="mrZh">开始</span><span class="mrDesc">选择武器与雾潮强度，开始新的一局</span>
-        </button>
-        <button class="menuRow" id="btnContinue" style="--i:1">
-          <span class="mrNo">02</span><span class="mrRule"></span><span class="mrZh">继续</span><span class="mrDesc">读取存档位，回到上次停泊的坐标</span>
-        </button>
-        <button class="menuRow sub" id="btnCodexMenu" style="--i:2">
-          <span class="mrNo">03</span><span class="mrRule"></span><span class="mrZh">图鉴</span><span class="mrDesc">查阅角色、卡牌、雾裔与刻印</span>
-        </button>
-      </nav>
+      <div class="menuFoot">
+        <button id="startBtn">开始</button>
+        <button id="btnContinue">继续</button>
+        <button class="mBtn book" id="btnCodexMenu">图鉴</button>
+      </div>
     </section>
     <section class="menuView" data-view="prep">
       <div class="prepHead"><h2>出航准备</h2></div>
@@ -141,11 +144,11 @@
         <div class="secT">操作</div>
         <div id="ctrlGrid">
           <div><span class="kb">WASD</span>移动</div>
-          <div><span class="kb">自动</span>有怪攻击 / 无怪采集</div>
+          <div><span class="kb">自动</span>突刺连段 / 无怪采集</div>
           <div><span class="kb">点选 / 拖拽</span>卡牌落地</div>
-          <div><span class="kb">空格</span>冲刺<span class="kb">N</span>入夜</div>
-          <div><span class="kb">Q</span>雾爆<span class="kb">F</span>修复</div>
-          <div><span class="kb">K</span>随时存档<span class="kb">S</span>暂停存档</div>
+          <div><span class="kb">空格</span>冲刺冲锋<span class="kb">N</span>入夜</div>
+          <div><span class="kb">J 按住</span>蓄力穿刺<span class="kb">Q</span>雾爆</div>
+          <div><span class="kb">F</span>修复<span class="kb">K</span>随时存档<span class="kb">S</span>暂停存档</div>
         </div>
       </div>
       <div class="weaponDrop" id="weaponDrop" role="dialog" aria-label="选择武器">
@@ -177,31 +180,16 @@
 
 <div class="overlay" id="pauseOv" role="dialog" aria-modal="true">
   <div class="scrim"></div>
-  <div class="uiField compact" aria-hidden="true"><div class="uiGrid"></div><div class="uiScan"></div></div>
   <div class="modalBox pausePanel">
     <div class="pausePages" id="pausePages">
       <section class="pausePage" data-pg="main">
-        <div class="pauseHead">
-          <h2>暂停</h2>
-        </div>
-        <div class="pauseList" id="pauseList">
-          <span class="cursorMark" id="pauseCursor" aria-hidden="true"></span>
-          <button class="pauseRow primary" id="btnResume" style="--i:0">
-            <span class="prNo">01</span><span class="prRule"></span><span class="prZh">继续</span>
-          </button>
-          <button class="pauseRow" id="btnSave" style="--i:1">
-            <span class="prNo">02</span><span class="prRule"></span><span class="prZh">存档</span>
-          </button>
-          <button class="pauseRow" id="btnCodexPause" style="--i:2">
-            <span class="prNo">03</span><span class="prRule"></span><span class="prZh">图鉴</span>
-          </button>
-          <button class="pauseRow" id="btnRestart" style="--i:3">
-            <span class="prNo">04</span><span class="prRule"></span><span class="prZh">重新开始</span>
-          </button>
-          <button class="pauseRow" id="btnToTitle" style="--i:4">
-            <span class="prNo">05</span><span class="prRule"></span><span class="prZh">返回标题</span>
-          </button>
-        </div>
+        <h2>暂停</h2>
+        <button class="mBtn primary" id="btnResume">继续</button>
+        <button class="mBtn" id="btnSave">存档</button>
+        <button class="mBtn" id="btnCodexPause">图鉴</button>
+        <button class="mBtn" id="btnShake">屏幕震动：开</button>
+        <button class="mBtn" id="btnRestart">重新开始</button>
+        <button class="mBtn" id="btnToTitle">返回标题</button>
       </section>
       <section class="pausePage" data-pg="slots">
         <h2>存档位</h2>
@@ -239,7 +227,6 @@
 
 <div class="overlay" id="slotOv" role="dialog" aria-modal="true" aria-label="存档位">
   <div class="scrim"></div>
-  <div class="uiField compact" aria-hidden="true"><div class="uiGrid"></div></div>
   <div class="modalBox slotBox">
     <h2 id="slotTitle">存档位</h2>
     <div id="slotList"></div>
@@ -250,7 +237,6 @@
 
 <div class="overlay" id="confirmOv" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle">
   <div class="scrim"></div>
-  <div class="uiField compact" aria-hidden="true"><div class="uiGrid"></div></div>
   <div class="modalBox confirmBox">
     <h2 id="confirmTitle"></h2>
     <div class="msub" id="confirmSub"></div>
@@ -264,7 +250,7 @@
   <div id="codexPanel">
     <div class="cxHead">
       <h2>雾海图鉴</h2>
-      <div class="cxHeadMeta"><span id="cxCount">— 条</span><span class="cxProg" title="击杀、拾获、铭刻过的条目计入手册收集"><i id="cxProgFill"></i></span></div>
+      <div class="cxHeadMeta"><span id="cxCount">— 条</span><span class="cxProg"><i id="cxProgFill"></i></span></div>
       <button id="cxClose" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div class="cxTools">
@@ -294,6 +280,7 @@
 
 <script src="js/00-core.js"></script>
 <script src="js/01-audio.js"></script>
+<script src="js/01b-sprites.js"></script>
 <script src="js/02-world.js"></script>
 <script src="js/03-data.js"></script>
 <script src="js/04-state.js"></script>
@@ -305,6 +292,9 @@
 <script src="js/09-render.js"></script>
 <script src="js/vendor/three.min.js"></script>
 <script src="js/09b-fx.js"></script>
+<script src="js/09c-player.js"></script>
+<script src="js/09d-ambient.js"></script>
+<script src="js/09e-light.js"></script>
 <script src="js/10-ui.js"></script>
 <script src="js/11-main.js"></script>
 </body>

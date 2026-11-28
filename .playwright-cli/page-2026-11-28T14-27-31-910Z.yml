@@ -1,0 +1,8 @@
+- generic [ref=e6]:
+  - generic [ref=e7]:
+    - heading "雾海方舟" [level=1] [ref=e8]
+    - generic [ref=e9]: 孤灯不灭
+  - generic [ref=e10]:
+    - button "开始" [ref=e11] [cursor=pointer]
+    - button "继续" [ref=e12] [cursor=pointer]
+    - button "图鉴" [ref=e13] [cursor=pointer]

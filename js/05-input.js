@@ -21,7 +21,6 @@ function cheatKey(k){
 function clearHold(){if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}}
 addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
-  if(fieldReveal){e.preventDefault();finishReveal();return;}
   if(weaponPicker){
     if(e.ctrlKey||e.metaKey||e.altKey)return;
     if(k==='escape'){
@@ -64,9 +63,10 @@ addEventListener('keydown',e=>{
     if(hi>=0&&DECK.hand[hi])selectCard(DECK.hand[hi].uid);
     if(k==='q')castNova();
     if(k===' ')tryDash();
+    if(k==='j')startMeleeCharge();   // 按住蓄力，松手穿刺
     if(k==='f')tryRepair();
     if(k==='n')skipToNight();
-    if(k==='escape'){if(S.aimUid)clearAim();else pauseGame();}
+    if(k==='escape'){if(towerSel)closeTowerPanel();else if(S.aimUid)clearAim();else pauseGame();}
     if(k==='p')pauseGame();
     if(k==='m')setMuted(!save.muted);
     if(k==='k')pauseQuickSave();
@@ -89,8 +89,11 @@ addEventListener('keydown',e=>{
     else if(k==='enter'&&e.target===document.body){e.preventDefault();beginRun();}
   }
 });
-addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
-addEventListener('blur',()=>{for(const k in keys)keys[k]=false;endDrag();endSlotDrag();});
+addEventListener('keyup',e=>{
+  const k=e.key.toLowerCase();keys[k]=false;
+  if(k==='j')releaseMeleeCharge();
+});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;cancelMelee();endDrag();endSlotDrag();});
 addEventListener('pointermove',e=>{
   if(slotDrag){
     if(e.pointerId!==slotDrag.pid)return;
@@ -112,12 +115,16 @@ addEventListener('pointermove',e=>{
 },{passive:true});
 cv.addEventListener('pointerdown',e=>{
   auInit();if(AU.ctx&&AU.ctx.state==='suspended')AU.ctx.resume();
-  if(fieldReveal){finishReveal();return;}
   mouseX=e.clientX;mouseY=e.clientY;mouseActive=true;updateMouseWorld();
   if(S.mode!=='play'||codexOpen)return;
   if(S.dragUid&&e.pointerId!==S.dragPointerId)return;
   if(e.button===2){clearAim();return;}
   if(S.aimUid){const uid=S.aimUid;tryPlayAt(uid,mouseWorld[0],mouseWorld[1]);}
+  else if(e.button===0){
+    const tb=towerAt(mouseWorld[0],mouseWorld[1]);
+    if(tb){openTowerPanel(tb);return;}
+    if(towerSel)closeTowerPanel();
+  }
 });
 cv.addEventListener('contextmenu',e=>e.preventDefault());
 cv.addEventListener('wheel',e=>{e.preventDefault();cam.tz=clamp(cam.tz-Math.sign(e.deltaY)*.12,.9,1.9);},{passive:false});
@@ -186,5 +193,12 @@ if(isTouch){
   stick.addEventListener('pointerup',end);stick.addEventListener('pointercancel',end);
   $('btnDash').addEventListener('pointerdown',e=>{e.preventDefault();auInit();tryDash();});
   $('btnNova').addEventListener('pointerdown',e=>{e.preventDefault();auInit();castNova();});
+  // 触屏蓄力穿刺：按住蓄力，松手释放
+  const ba=$('btnAtk');
+  if(ba){
+    ba.addEventListener('pointerdown',e=>{e.preventDefault();auInit();startMeleeCharge();});
+    ba.addEventListener('pointerup',e=>{e.preventDefault();releaseMeleeCharge();});
+    ba.addEventListener('pointercancel',()=>cancelMelee());
+  }
 }
 

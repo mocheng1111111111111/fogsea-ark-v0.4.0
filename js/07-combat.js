@@ -3,27 +3,22 @@
 function weaponAttackRange(w=weaponDef(P.weapon)){
   return w.attack==='spell'?TUNE.spell.range*(P.range/TUNE.player.baseRange):P.range;
 }
-function cardCastDelay(def){ return ((def&&def.castDelay)||0)/P.atkSpd; }
-function weaponShowDefs(w=weaponDef(P.weapon)){
-  if(w.attack!=='spell')return [];
-  return P.weapon===w.id?weaponSpells(w):(w.startSigils||[]).map(id=>CDEFS[id]).filter(Boolean);
-}
-function roundCastDelay(w=weaponDef(P.weapon)){
-  let s=0;for(const d of weaponShowDefs(w))s+=cardCastDelay(d);return s;
-}
+/* 节奏按 Noita 语义分两段：castDelay=轮内两次施放之间，recharge=一轮法术全部打完到队列回位。
+   祝福与天赋的 atkSpd 对两段同除；迅捷刻印只压充能（见 weaponRechargeTime）。 */
 function weaponCastDelay(w=weaponDef(P.weapon)){
-  const defs=weaponShowDefs(w);return defs.length?roundCastDelay(w)/defs.length:0;
+  return (w.castDelay||0)/P.atkSpd;
 }
-/* 迅捷只压充能：整轮缩短 1/spd，缺口从 recharge 扣，不动施放延迟。 */
+/* 迅捷把整轮缩短 1/spd（spd 是乘算系数，1=无迅捷），缺口全部从 recharge 扣；扣不够就到底，不动 castDelay。 */
 function weaponRechargeTime(w=weaponDef(P.weapon),casts=1){
   const rc=(w.recharge||0)/P.atkSpd;
   const spd=sigilMods().spd;
   if(!(spd>1)||rc<=0)return rc;
-  const cycle=rc+roundCastDelay(w);
+  const cycle=rc+Math.max(0,casts-1)*weaponCastDelay(w);
   return Math.max(0,rc-cycle*(1-1/spd));
 }
 function weaponCastCost(w,cast){
-  return cardCastDelay(cast.def)+(cast.last?weaponRechargeTime(w,cast.n):0);
+  const extra=((cast.def&&cast.def.castDelay)||0)/P.atkSpd;
+  return (cast.last?weaponRechargeTime(w,cast.n):weaponCastDelay(w))+extra;
 }
 /* 原生散布：每次施放在瞄准角上抖动 ±TUNE.weapon.spread 度，避免连发弹道完全重合。
    走独立随机流，不消耗 Math.random——否则会连带位移刷怪与掉落的随机序列。 */
@@ -57,17 +52,17 @@ function setWeaponCd(w,cast){
 function weaponAttackInterval(w=weaponDef(P.weapon)){
   if(w.attack!=='spell')return weaponRechargeTime(w,1);
   const n=Math.max(1,weaponSpells(w).length);
-  return (roundCastDelay(w)+weaponRechargeTime(w,n))/n;
+  return ((n-1)*weaponCastDelay(w)+weaponRechargeTime(w,n))/n;
 }
 function weaponTimingStats(w=weaponDef(P.weapon)){
   const mana=P.weapon===w.id?weaponManaCost():0;
   let rows;
   if(w.attack!=='spell')rows=[['攻击间隔',weaponRechargeTime(w,1).toFixed(2)+' 秒']];
   else{
-    const defs=weaponShowDefs(w),n=Math.max(1,defs.length),sum=roundCastDelay(w);
-    rows=[['施放延迟',(sum/n).toFixed(2)+' 秒'],
+    const n=P.weapon===w.id?Math.max(1,weaponSpells(w).length):(w.slots||1);
+    rows=[['施放延迟',weaponCastDelay(w).toFixed(2)+' 秒'],
       ['充能',((w.recharge||0)/P.atkSpd).toFixed(2)+' 秒'],
-      ['平均每发',((sum+weaponRechargeTime(w,n))/n).toFixed(2)+' 秒']];
+      ['平均每发',(((n-1)*weaponCastDelay(w)+weaponRechargeTime(w,n))/n).toFixed(2)+' 秒']];
   }
   if(mana>0)rows.push(['每发雾能',mana+' 点']);
   return rows;
@@ -90,10 +85,8 @@ function sigilChain(slot){
   for(let i=(slot|0)+1;i<g.length;i++){
     const c=g[i];if(!c)continue;
     const s=SIGILS[c.id];
-    if(s){if(s.op)out.push(s);continue;}  // 真刻印：有 op 入链，数值刻印跳过但不截断
-    const sop=SPELL_SIGIL_OPS[c.id];
-    if(sop){out.push({op:sop,id:c.id});continue;} // 可当刻印的法术（如余烬爆发）：入链
-    break;                             // 普通法术：链到此为止
+    if(!s)break;                       // 遇到法术：链到此为止
+    if(s.op)out.push(s);               // 数值刻印不参与，也不截断链
   }
   return out;
 }
@@ -116,20 +109,12 @@ const SIGIL_OPS={
     const n=Math.max(1,s.copies|0),k=s.dmgB==null?1:s.dmgB;
     st.rep.n+=n-1;st.rep.mul*=k;
     return st;
-  },
-  /* 余烬爆发：给左侧法术的每一次命中附加范围火伤+灼烧，数值走 CDEFS.sp_emberburst。 */
-  ember:(st)=>{st.ember=true;return st;},
-  /* 汲能刻印：给左侧法术的每一次施放附加回能，数值走 CDEFS.siphon。纯修饰，不产生弹道。
-     可叠装：多枚刻印沿链累加，施放一次合并回一次。 */
-  siphon:(st,s)=>{
-    const d=CDEFS[s.id];st.manaGain=(st.manaGain||0)+(d&&d.sigilGain||0);
-    return st;
   }
 };
 /* 把一串功能刻印从左到右折进初始状态：
    shots = 每发的偏角与伤害系数；rep = 错峰补发次数与系数。 */
 function foldCast(chain){
-  const st={shots:[{off:0,mul:1}],rep:{n:1,mul:1},ember:false,manaGain:0};
+  const st={shots:[{off:0,mul:1}],rep:{n:1,mul:1}};
   for(const s of chain){const op=SIGIL_OPS[s.op];if(op)op(st,s);}
   st.shots.sort((a,b)=>a.off-b.off);   // 统一按角度从右到左出膛，读数与画面稳定
   return st;
@@ -149,11 +134,7 @@ function weaponCastSlots(w=weaponDef(P.weapon)){
   const N=w.slots||0;
   for(let i=0;i<N;i++){
     const d=CDEFS[P.sigils&&P.sigils[i]&&P.sigils[i].id];
-    if(!d||!d.sigil||d.sigilOnly||d.weaponAttack)continue;
-    // 可当功能刻印的法术（如余烬爆发）装槽时只修饰左侧法术，不自己射击；
-    // 它作为主动法术的用法走手牌那条路，与武器槽无关。
-    if(SPELL_SIGIL_OPS[d.id])continue;
-    out.push(i);
+    if(d&&d.sigil&&!d.sigilOnly&&!d.weaponAttack)out.push(i);
   }
   return out;
 }
@@ -177,17 +158,22 @@ function nextWeaponSpell(){
   return c?c.def:null;
 }
 let sigilEchoing=false;
+// 返回是否真正排出了一记回响（供近战招式去重：一招最多一记，保持原触发率不变）。
 function sigilEcho(w,tgt,cast){
-  if(sigilEchoing)return;
+  if(sigilEchoing)return false;
   const m=sigilMods();
-  if(m.echo<=0||Math.random()>=m.echo)return;
+  if(m.echo<=0||Math.random()>=m.echo)return false;
   sigilEchoing=true;
   const echo={def:cast&&cast.def,slot:cast&&cast.slot!=null?cast.slot:-1,last:true,n:1};
   try{
     const near=targetLive(tgt)?tgt:nearestTarget(w);
-    if(!near)return;
-    if(w.attack==='spell')autoCastWeapon(w,near,echo,{echo:true});
-    else swing(Math.atan2(near.y-P.y,near.x-P.x),{echo:true});
+    if(!near)return false;
+    if(w.attack==='spell'){autoCastWeapon(w,near,echo,{echo:true});return true;}
+    // 回响不抢占当前招式：排到收招之后再出手
+    const a=Math.atan2(near.y-P.y,near.x-P.x);
+    if(MELEE.move)MELEE.pending.push({at:S.combatT+Math.max(0,MELEE.move.t)+.06,kind:'thrust',ang:a,opts:{echo:true}});
+    else startMeleeMove('thrust',a,{echo:true});
+    return true;
   }finally{sigilEchoing=false;}
 }
 function autoAttack(){
@@ -195,7 +181,7 @@ function autoAttack(){
   const w=weaponDef(P.weapon),tgt=nearestTarget(w);
   if(!tgt)return;
   const ang=Math.atan2(tgt.y-P.y,tgt.x-P.x);
-  if(w.attack==='melee'){swing(ang);return;}
+  if(w.attack==='melee'){if(!MELEE.move)meleeAuto(ang,tgt);return;}
   const prev=P.sigCast,cast=nextWeaponCast();if(!cast)return;
   if(!autoCastWeapon(w,tgt,cast))P.sigCast=prev;   // 雾能不足：游标退回，下帧重试
 }
@@ -216,15 +202,11 @@ function autoCastWeapon(w,tgt,cast,opts){
   const echo=!!(opts&&opts.echo);
   if(!echo&&!payWeaponMana())return false;   // 雾能不足：这一发不打，冷却也不推进
   P.face=Math.atan2(tgt.y-P.y,tgt.x-P.x);
-  const pl=castPlan(cast.slot);
-  // 汲能刻印：施放成功即按链回能（含回响这一发），与弹道命中无关。
-  // 不进 weaponManaCost，所以自身不耗雾能；二重补发不重复回。
-  if(pl.manaGain>0)gainMana(pl.manaGain);
   if(echo){fireWeaponCast(w,tgt,cast,1);return true;}
   setWeaponCd(w,cast);
   fireWeaponCast(w,tgt,cast,1);
   // 二重：只把刚施放的这个法术错峰再打一遍，不跨槽取下一个法术
-  const rp=pl.rep;
+  const rp=castPlan(cast.slot).rep;
   if(rp.n>1)for(let i=1;i<rp.n;i++)
     weaponRepeats.push({w,cast,tgt,mul:rp.mul,at:S.combatT+(TUNE.weapon.repeatDelay||0)*i});
   sigilEcho(w,tgt,cast);
@@ -262,21 +244,7 @@ function nearestTarget(w){
 }
 /* 落点命中：每发弹道到达时对落点附近的所有目标结算，范围看法术自身的 shape/radius。
    single 只打落点最近的那个，其余按 radius 覆盖全体——这是法术语义，与目标类型无关。 */
-/* 余烬爆发附加效果：在命中点按 CDEFS.sp_emberburst 的现卡值造成范围火伤+灼烧。
-   独立于本发法术的 k（分叉系数），避免与分裂倍率重复；只作用于敌人，不采集节点。 */
-function applyEmberAt(x,y){
-  const e=CDEFS.sp_emberburst;
-  if(!e)return;
-  const R=e.radius||2.2,dmg=(e.dmg||0)*(P.dmg/TUNE.player.baseDmg)*TUNE.dmgMul.spell;
-  const foes=attackables().filter(t=>!isNode(t)&&!t.dead&&dist(x,y,t.x,t.y)<=R+hitRadius(t));
-  for(const f of foes){
-    const crit=Math.random()<P.crit,dd=crit?dmg*2:dmg;
-    if(dd>0)damageFoe(f,dd,Math.atan2(f.y-P.y,f.x-P.x),crit,{noKnock:true});
-    if(e.status&&!f.dead)applyElement(f,e.elem,e.status.n,e.status.kind);
-  }
-  FX.spell(e,x,y,e.elem,foes,null);
-}
-function weaponHitAt(def,x,y,k,node,ember){
+function weaponHitAt(def,x,y,k,node){
   const single=def.shape==='single',R=def.radius||.6,foesHit=[];
   // 敌人按法术形状覆盖（single 只取最近一个），火焰蔓延以命中的敌人为种子
   const targets=attackables().filter(t=>!isNode(t)&&dist(x,y,t.x,t.y)<=R+hitRadius(t));
@@ -299,7 +267,6 @@ function weaponHitAt(def,x,y,k,node,ember){
   }
   const hits=foesHit.concat(node&&node.alive?[node]:[]);
   if(def.spreadFire&&foesHit.length)spreadFire(x,y,def.radius,foesHit);
-  if(ember&&hits.length)applyEmberAt(x,y);   // 余烬爆发刻印：命中后在落点附加范围火伤+灼烧
   if(hits.length)S.hitstop=Math.max(S.hitstop,.02);
   return hits;
 }
@@ -308,91 +275,233 @@ function fireWeaponCast(w,tgt,cast,mul){
   const def=cast.def,pl=castPlan(cast.slot);
   const base=Math.atan2(tgt.y-P.y,tgt.x-P.x);
   const d=Math.max(.6,dist(P.x,P.y,tgt.x,tgt.y));
-  const fan=pl.shots.length>1;
   for(const p of pl.shots){
-    // 出膛角：分叉偏角决定弹丸朝哪两侧张开；每发各自抖一次，连发不叠成一条线
-    const a=base+p.off+weaponSpreadOffset();
+    // 每发各自抖一次：二叉的两路也会略微不对称，连发不会叠成一条线
+    const a=base+p.off+weaponSpreadOffset(),tx=P.x+Math.cos(a)*d,ty=P.y+Math.sin(a)*d;
     const k=p.mul*(mul==null?1:mul);
-    // 分叉：终点恒为瞄准目标，控制点沿出膛角前伸 → 先向两侧张开、再汇聚回目标（不飞过头折返）。
-    // 单发：沿用原落点（带散布抖动），保持可被打空/被拦截的手感。
-    let tx,ty,path=null,node=null;
-    if(fan){
-      tx=tgt.x;ty=tgt.y;
-      const bow=d*0.62;
-      path={cx:P.x+Math.cos(a)*bow,cy:P.y+Math.sin(a)*bow,
-        target:tgt&&!tgt.dead?tgt:null};  // 终点跟随活目标
-      if(isNode(tgt))node=tgt;         // 汇聚到同一处：瞄准节点则锁定它
-    }else{
-      tx=P.x+Math.cos(a)*d;ty=P.y+Math.sin(a)*d;
-      if(isNode(tgt))node=tgt;
+    // 发射时锁定这一发要采的节点：落点附近的，或瞄准的那一个。每发各锁各的，分叉就能分采不同的树。
+    let node=null;
+    if(isNode(tgt)){
+      let nd=1e9;
+      for(const n of nodes){if(!n.alive)continue;const q=dist(tx,ty,n.x,n.y);if(q<=.9&&q<nd){nd=q;node=n;}}
+      if(!node)node=tgt;
     }
-    const ctx={mode:'weapon'};
-    if(path)ctx.path=path;
-    // 锁定目标同时写进弹道上下文：飞行途中由实体自己撞节点结算，
-    // 不能只留在 resolve 闭包里——那样弹丸经过节点时检测不到，落点也不结算。
-    if(node)ctx.node=node;
-    const shot=queueSpellHit(def,tx,ty,{...ctx,resolve:(dd,x,y)=>weaponHitAt(dd,x,y,k,node,pl.ember)});
+    const shot=queueSpellHit(def,tx,ty,{mode:'weapon',resolve:(dd,x,y)=>weaponHitAt(dd,x,y,k,node)});
     spellFx(def,tx,ty,def.elem,spellTargets(def,tx,ty),shot);
   }
 }
-/* 剑同样走施放链：全部功能刻印折进这一次挥砍，分裂成带角度的多段，
-   二重在同一帧里重打一次（剑没有弹道时间轴）。 */
-function swing(ang,opts){
-  const echo=!!(opts&&opts.echo);
-  if(!echo&&!payWeaponMana())return false;   // 剑上的刻印同样计费，雾能不足就挥不动
-  if(!echo)setWeaponCd(WEAPONS.sword,{last:true,n:1});
-  const pl=echo?null:swordPlan();
+/* ---- 长矛招式时间轴 ----
+   一次出手 = 起手 windup → 命中窗口 active → 收招。伤害只在窗口内、矛尖实际
+   触及目标的那一帧结算；同一招式对同一目标只命中一次（每发各自 hitSet）。
+   逻辑与木偶视觉共用 meleeReach/meleePose 同一时间轴，判定不会早于画面。
+   MELEE 是瞬态（含 Set/目标引用），不入存档；读档时 resetMelee() 清空。 */
+const MELEE={move:null,pending:[],combo:0,lastAtk:-9,charging:false,charge:0};
+function resetMelee(){MELEE.move=null;MELEE.pending.length=0;MELEE.charging=false;MELEE.charge=0;}
+function cancelMelee(){resetMelee();}
+const _smo=k=>k*k*(3-2*k);
+/* 矛尖当前伸出长度（世界格）：起手回拉、窗口内前伸、收招收回。
+   视觉层的矛尖世界坐标由它推出，两边不得各自另算。 */
+function meleeReach(m){
+  const cfg=TUNE.spear.moves[m.kind],R=P.range*(m.reachMul||1),rest=TUNE.spear.rest;
+  const t=cfg.dur-m.t;
+  if(m.kind==='sweep'){
+    const k=t<cfg.windup?.35:t<cfg.windup+cfg.active?1:Math.max(.35,1-(t-cfg.windup-cfg.active)/Math.max(.01,cfg.dur-cfg.windup-cfg.active));
+    return R*cfg.reach*k;
+  }
+  let k;
+  if(t<cfg.windup)k=-.25*(t/Math.max(.001,cfg.windup));
+  else if(t<cfg.windup+cfg.active)k=_smo((t-cfg.windup)/cfg.active);
+  else k=Math.max(0,1-(t-cfg.windup-cfg.active)/Math.max(.01,cfg.dur-cfg.windup-cfg.active));
+  return k<0?rest*(1+k):rest+(R*cfg.reach-rest)*k;
+}
+/* 横扫刀刃当前角：与视觉 Pz.rel 同一条缓动曲线 */
+function meleeSweepAng(m){
+  const cfg=TUNE.spear.moves.sweep,t=cfg.dur-m.t;
+  const k=clamp((t-cfg.windup)/cfg.active,0,1);
+  return m.ang-cfg.sweep/2+cfg.sweep*_smo(k);
+}
+function meleeTipWorld(m){
+  const a=m.kind==='sweep'?meleeSweepAng(m):m.ang,r=meleeReach(m);
+  return[P.x+Math.cos(a)*r,P.y+Math.sin(a)*r];
+}
+/* 招式姿态（原始目标值，未平滑）：视觉层拿去驱动木偶，逻辑层只读 meleeReach */
+function meleePose(m){
+  const cfg=TUNE.spear.moves[m.kind],t=cfg.dur-m.t;
+  const o={armExt:0,lean:0,lunge:0,crouch:0,rel:0,slide:0};
+  const ext=t<cfg.windup?-.3*(t/Math.max(.001,cfg.windup))
+    :t<cfg.windup+cfg.active?_smo((t-cfg.windup)/cfg.active)
+    :Math.max(0,1-(t-cfg.windup-cfg.active)/Math.max(.01,cfg.dur-cfg.windup-cfg.active));
+  if(m.kind==='sweep'){
+    o.rel=-cfg.sweep/2+cfg.sweep*_smo(clamp((t-cfg.windup)/cfg.active,0,1));
+    o.armExt=.6;o.slide=2;o.lean=.1*Math.sin(clamp(t/cfg.dur,0,1)*Math.PI);
+  }else if(m.kind==='dash'){
+    o.armExt=1;o.slide=12;o.lean=.34;o.crouch=.22;
+  }else if(m.kind==='charge'){
+    o.armExt=ext;o.lean=.3*Math.max(0,ext);o.lunge=6*Math.max(0,ext);o.slide=14*Math.max(0,ext);
+  }else if(m.kind==='finisher'){
+    if(t<cfg.windup){o.armExt=-.5*(t/cfg.windup);o.lean=-.2*(t/cfg.windup);}
+    else{o.armExt=ext;o.lean=.3*Math.max(0,ext);o.lunge=7*Math.max(0,ext);o.crouch=.18*Math.max(0,ext);}
+  }else if(m.kind==='rapid'){
+    o.armExt=ext;o.lunge=3*Math.sin(clamp(t/cfg.dur,0,1)*Math.PI);o.lean=.1*Math.sin(clamp(t/cfg.dur,0,1)*Math.PI);
+  }else{
+    o.armExt=ext;o.lunge=4*Math.sin(clamp(t/cfg.dur,0,1)*Math.PI);o.lean=.12*Math.sin(clamp(t/cfg.dur,0,1)*Math.PI);
+  }
+  return o;
+}
+/* 自动出手的连段：突刺→连续突刺→横扫循环；残血敌人优先终结攻击 */
+function meleeAuto(ang,tgt){
+  MELEE.combo=(S.combatT-MELEE.lastAtk<TUNE.spear.comboWindow)?MELEE.combo+1:1;
+  MELEE.lastAtk=S.combatT;
+  if(!isNode(tgt)&&tgt.hp<=tgt.max*TUNE.spear.finisher.hpFrac){startMeleeMove('finisher',ang);return;}
+  const step=(MELEE.combo-1)%3;
+  startMeleeMove(step===2?'sweep':step===1?'rapid':'thrust',ang);
+}
+function startMeleeMove(kind,ang,opts){
+  opts=opts||{};
+  const cfg=TUNE.spear.moves[kind];if(!cfg)return false;
+  const bonus=!!(opts.echo||opts.repeat||opts.dash);
+  if(!bonus&&!payWeaponMana())return false;   // 剑上的刻印同样计费，雾能不足就挥不动
+  if(!bonus)setWeaponCd(WEAPONS.sword,{last:true,n:1});
+  const pl=bonus?null:swordPlan();
   const shots=pl?pl.shots:[{off:0,mul:1}],rep=pl?pl.rep:{n:1,mul:1};
-  P.swingT=.18;P.face=ang;
-  let any=false;
-  for(const p of shots)
-    for(let r=0;r<rep.n;r++)
-      if(swingArc(ang+p.off,p.mul*(r===0?1:rep.mul)))any=true;
-  if(any)sigilEcho(WEAPONS.sword,{x:P.x+Math.cos(ang)*.6,y:P.y+Math.sin(ang)*.6});
+  P.face=ang;P.swingT=.18;
+  MELEE.charging=false;MELEE.charge=0;
+  MELEE.move={kind,ang,t:opts.dur||cfg.dur,mul:opts.mul==null?1:opts.mul,reachMul:opts.reachMul||1,
+    shots,hitSets:shots.map(()=>new Set()),hitAny:false,echo:!!opts.echo,dash:!!opts.dash};
+  // 二重：同一招式错峰再打一遍（排队列，不抢占当前动作）
+  if(!bonus&&rep.n>1)for(let i=1;i<rep.n;i++)
+    MELEE.pending.push({at:S.combatT+(opts.dur||cfg.dur)+TUNE.weapon.repeatDelay*i,kind,ang,opts:{mul:rep.mul,repeat:true}});
+  sfx(kind==='sweep'?'sweep':kind==='charge'?'pierce':kind==='dash'?'dashAtk':kind==='finisher'?'finisher':'thrust');
+  if(cfg.shake)shake(cfg.shake);
   return true;
 }
-function swingArc(ang,mult){
-  slashes.push({x:P.x,y:P.y,ang,t:0,R:P.range});
-  sfx('swing');
-  const inArc=(t,extra)=>{
-    const d=dist(P.x,P.y,t.x,t.y);
-    if(d>P.range+extra)return false;
-    if(d<.75)return true;
-    const a=Math.atan2(t.y-P.y,t.x-P.x);
-    let da=Math.abs(a-ang);da=Math.min(da,TAU-da);
-    return da<=1.15;
-  };
-  let hit=false;const fxHits=[];
-  const dm=sigilMods().dmg*mult;
-  forFoes(P.x,P.y,P.range+1.2,f=>{
-    if(f.dead||!inArc(f,f.r))return;
-    let dmg=P.dmg*TUNE.dmgMul.melee*dm;const crit=Math.random()<P.crit;if(crit)dmg*=2;
-    damageFoe(f,dmg,ang,crit);hit=true;fxHits.push({x:f.x,y:f.y,crit});
-  });
-  for(const n of nodes){if(!n.alive||!inArc(n,.4))continue;hitNode(n);hit=true;fxHits.push({x:n.x,y:n.y,node:true});}
-  if(P.wave>0){shots.push({x:P.x+Math.cos(ang)*.5,y:P.y+Math.sin(ang)*.5,vx:Math.cos(ang)*10,vy:Math.sin(ang)*10,
-    type:'wave',dmg:P.dmg*(.5+.2*P.wave)*TUNE.dmgMul.melee*dm,life:.34,pierce:2,z:12});
-    FX.waveShot(P.x+Math.cos(ang)*.5,P.y+Math.sin(ang)*.5,ang);}
-  if(hit)S.hitstop=Math.max(S.hitstop,.02);
-  FX.sword(P.x,P.y,ang,P.range);for(const h of fxHits)FX.swordHit(h.x,h.y,ang,h.crit,h.node);
-  return hit;
+function updateMelee(dt){
+  if(MELEE.charging&&!P.downed)MELEE.charge=Math.min(1,MELEE.charge+dt/TUNE.spear.charge.time);
+  const m=MELEE.move;
+  if(m){
+    m.t-=dt;
+    const cfg=TUNE.spear.moves[m.kind],el=cfg.dur-m.t;
+    if(el>=cfg.windup&&el<=cfg.windup+cfg.active)meleeHitScan(m);
+    if(m.t<=0)MELEE.move=null;
+  }
+  if(!MELEE.move&&!P.downed){
+    for(let i=0;i<MELEE.pending.length;i++){
+      const p=MELEE.pending[i];
+      if(p.at>S.combatT)continue;
+      MELEE.pending.splice(i,1);
+      const tgt=nearestTarget(WEAPONS.sword);
+      const ang=tgt?Math.atan2(tgt.y-P.y,tgt.x-P.x):p.ang;
+      startMeleeMove(p.kind,ang,p.opts);
+      break;
+    }
+  }
+}
+/* 命中扫描：突刺系按「矛尖伸出长度 ≥ 目标距离-半径」且落在锥形内；
+   横扫按刀刃已扫过的弧段。目标在窗口内逐渐进入触及范围时才掉血，不会提前。 */
+function meleeHitScan(m){
+  const cfg=TUNE.spear.moves[m.kind],dm=sigilMods().dmg*m.mul;
+  const reach=meleeReach(m),sweep=m.kind==='sweep';
+  const swept=cfg.sweep*_smo(clamp((cfg.dur-m.t-cfg.windup)/cfg.active,0,1));
+  let hit=false;
+  for(let si=0;si<m.shots.length;si++){
+    const sh=m.shots[si],ang=m.ang+sh.off,set=m.hitSets[si];
+    const inHit=t=>{
+      const d=dist(P.x,P.y,t.x,t.y);
+      if(d>reach+hitRadius(t))return false;
+      const a=Math.atan2(t.y-P.y,t.x-P.x);
+      let da=a-ang;while(da>Math.PI)da-=TAU;while(da<-Math.PI)da+=TAU;
+      if(sweep){
+        let rel=a-(ang-cfg.sweep/2);while(rel<0)rel+=TAU;while(rel>=TAU)rel-=TAU;
+        const pad=Math.atan2(hitRadius(t),Math.max(.3,d));
+        return rel<=swept+pad;
+      }
+      // 贴脸时角度抖动会误判，但方向仍须与出矛一致：放宽到前方半球即可，
+      // 不能无条件放行——否则正/侧后方的贴脸目标也会被突刺命中（方向失效）。
+      const arc=cfg.arc+Math.atan2(hitRadius(t),Math.max(.3,d));
+      if(d<.5)return Math.abs(da)<=Math.PI/2;
+      return Math.abs(da)<=arc;
+    };
+    forFoes(P.x,P.y,P.range*1.7+1.2,f=>{
+      if(f.dead||set.has(f)||!inHit(f))return;
+      set.add(f);
+      let dmg=P.dmg*TUNE.dmgMul.melee*dm*cfg.mul*sh.mul;
+      const crit=m.kind==='finisher'||Math.random()<P.crit;if(crit)dmg*=2;
+      damageFoe(f,dmg,Math.atan2(f.y-P.y,f.x-P.x),crit,{melee:true,knock:cfg.knock});
+      hit=true;m.hitAny=true;
+      FX.swordHit(f.x,f.y,ang,crit,false);
+      if(m.kind==='finisher'){
+        floater(f.x,f.y-.5,'终结','#ffd166',true);
+        ring(f.x,f.y,'rgba(255,209,102,.9)',.2,1.6,.45);
+        S.hitstop=Math.max(S.hitstop,.09);
+      }else S.hitstop=Math.max(S.hitstop,m.kind==='charge'?.04:.02);
+    });
+    for(const n of nodes){
+      if(!n.alive||set.has(n)||!inHit(n))continue;
+      set.add(n);hitNode(n);hit=true;m.hitAny=true;
+      FX.swordHit(n.x,n.y,ang,false,true);
+    }
+  }
+  if(hit){
+    if(P.wave>0&&!m.waved){
+      m.waved=true;
+      shots.push({x:P.x+Math.cos(m.ang)*.5,y:P.y+Math.sin(m.ang)*.5,vx:Math.cos(m.ang)*10,vy:Math.sin(m.ang)*10,
+        type:'wave',dmg:P.dmg*(.5+.2*P.wave)*TUNE.dmgMul.melee*dm,life:.34,pierce:2,z:12});
+      FX.waveShot(P.x+Math.cos(m.ang)*.5,P.y+Math.sin(m.ang)*.5,m.ang);
+    }
+    // 每招最多追加一次回响：命中窗口跨多帧，若每帧都掷骰会排出多记回响造成重复判定。
+    // 仅在真正排出回响时记住，未掷中仍保留后续帧机会，原始触发率不变。
+    if(!m.echo&&!m.dash&&!m.echoed){
+      const got=sigilEcho(WEAPONS.sword,{x:P.x+Math.cos(m.ang)*.6,y:P.y+Math.sin(m.ang)*.6});
+      if(got)m.echoed=true;
+    }
+  }
+}
+/* 蓄力穿刺：按住 J 蓄力（移速降低），松手按蓄力程度打出穿透重刺 */
+function startMeleeCharge(){
+  if(S.mode!=='play'||P.downed||MELEE.move||MELEE.charging)return;
+  if(weaponDef(P.weapon).attack!=='melee')return;
+  MELEE.charging=true;MELEE.charge=0;sfx('chargeUp');
+}
+function releaseMeleeCharge(){
+  if(!MELEE.charging)return;
+  const c=MELEE.charge;MELEE.charging=false;MELEE.charge=0;
+  if(S.mode!=='play'||P.downed)return;
+  const C=TUNE.spear.charge;
+  if(!startMeleeMove('charge',P.face,{mul:lerp(C.minMul,C.maxMul,c),reachMul:1+C.reachBonus*c})){
+    // 雾能不足导致穿刺未出手：明确反馈，不让蓄力白费而毫无提示
+    toast('雾能不足 · 穿刺未成','warn');sfx('deny');return;
+  }
+  if(c>.2)moveCircle(P,Math.cos(P.face)*C.lunge*c,Math.sin(P.face)*C.lunge*c,.3,false);
 }
 function damageFoe(f,dmg,ang,crit,opts){
   if(f.dead)return;
   opts=opts||{};
   f.hp-=dmg;f.flash=.13;S.stats.dmg+=dmg;
-  if(!opts.noKnock){f.kx+=Math.cos(ang)*3.2;f.ky+=Math.sin(ang)*3.2;}
+  const knock=opts.knock==null?3.2:opts.knock;
+  if(!opts.noKnock){f.kx+=Math.cos(ang)*knock;f.ky+=Math.sin(ang)*knock;}
   if(!opts.dot){
     floater(f.x,f.y,Math.round(dmg),crit?'#ffb454':'#eef7f2',crit);
-    puff(f.x,f.y,4,'#c9a8ff',2.4,.4,2.5);sfx('hit');
+    puff(f.x,f.y,4,'#c9a8ff',2.4,.4,2.5);
+    // 适量血液粒子：暗红小颗粒，暴击稍多，不盖过紫色雾效
+    puff(f.x,f.y,TUNE.spear.blood[crit?'crit':'hit'],'#b8323f',crit?3.2:2.4,.45,2.2,150);
+    if(opts.melee){
+      // 受击后仰：朝打击方向短暂倾斜，大型敌人幅度减半
+      f.stagger=TUNE.spear.stagger;
+      f.staggerAng=ang;
+      sfx(crit?'critHit':'spearHit');
+      if(crit){ring(f.x,f.y,'rgba(255,180,84,.85)',.1,.9,.3);shake(2);}
+    }else sfx('hit');
   }
   if(f.hp<=0)killFoe(f);
 }
 function killFoe(f){
   if(f.dead)return;f.dead=true;
+  // 死亡动画：尸体保留 deathT 秒做倒地淡出，到时才从 foes 移除
+  f.deathT=f.boss?.85:TUNE.spear.deathT;f.stagger=0;
   S.stats.kills++;if(S.phase==='night')S.nightKilled++;
   bumpSeen('foe',f.type);gainXP(f.xp);
   puff(f.x,f.y,f.boss?36:12,'#a06bff',3,.7,f.boss?6:3.5);
+  puff(f.x,f.y,TUNE.spear.blood.kill,'#b8323f',3,.55,2.6,150);
   ring(f.x,f.y,'rgba(160,107,255,.7)',.2,f.boss?3:1.2,.5);
   const crys=FOES[f.type].crysDrop;
   for(let i=0;i<crys;i++)dropPickup(f.x,f.y,'crys',1);
@@ -410,13 +519,20 @@ function killFoe(f){
 }
 function hitNode(n){
   n.hp--;n.shake=.2;
-  const cols={tree:'#6fe08a',rock:'#b9c4c9',crys:'#57e6ff'};
+  const cols={tree:'#6fe08a',rock:'#b9c4c9',crys:'#57e6ff',crysP:'#b48cff'};
   puff(n.x,n.y,5,cols[n.type],2,.45,2.5);
+  // 砍伐木屑：棱角碎片形状 + 木质配色，与通用软粒子区分；移动端减半
+  if(n.type==='tree'){
+    const nChip=isTouch?3:6;
+    puff(n.x,n.y,nChip,'#b98d56',3.2,.55,2.8,220,'shard');
+    puff(n.x,n.y,isTouch?1:2,'#7a5a3a',2.6,.5,2.2,200,'shard');
+  }
   sfx(n.type==='tree'?'chop':n.type==='rock'?'stone':'crystal');
   if(n.hp<=0){
     n.alive=false;n.burnHits=0;n.burnTick=0;
     rebuildSolids();rebuildTileCost();fieldDirty=true;
-    const yld=TUNE.node.yield[n.type],amt=Math.round(irand(yld[0],yld[1])*P.gather);
+    // 产量只由节点 size 配置决定（小型 1 / 大型 2），再乘采集加成
+    const amt=Math.round(TUNE.node.yield[n.type][n.size]*P.gather);
     const type=TUNE.resourceDrop[n.type];
     const drops=Math.min(amt,TUNE.node.dropCap),q=Math.floor(amt/drops),r=amt%drops;
     for(let i=0;i<drops;i++)dropPickup(n.x,n.y,type,q+(i<r?1:0));
@@ -508,6 +624,9 @@ function tryDash(){
   if(!dx&&!dy){dx=Math.cos(P.face);dy=Math.sin(P.face);}
   const m=Math.hypot(dx,dy)||1;
   P.dashDx=dx/m;P.dashDy=dy/m;P.dashT=TUNE.dash.dur;P.dashCd=P.dashCdMax;P.ifr=Math.max(P.ifr,TUNE.dash.iframe);sfx('dash');
+  // 冲锋：持矛冲刺顺带突刺，沿路径每个目标只命中一次；不耗雾能不吃冷却
+  if(weaponDef(P.weapon).attack==='melee')
+    startMeleeMove('dash',Math.atan2(P.dashDy,P.dashDx),{dash:true,dur:TUNE.dash.dur+.1});
 }
 function castNova(){
   if(S.mode!=='play'||P.downed||P.en<TUNE.nova.cost)return;
@@ -572,7 +691,8 @@ function spawnFoe(type,x,y,elite){
     xp:elite?d.xp*2:d.xp,coreDmg:d.coreDmg,atkCd:rand(.5,1.2),retarget:0,target:'core',kx:0,ky:0,flash:0,
     anim:rand(TAU),elite,boss:type==='boss',dead:false,fireCd:rand(1,2.5),
     spawnCd:d.summonFirst||5,stompCd:d.stompFirst||3,
-    px:fx,py:fy,stuckT:0,stuckN:0,detourT:0,detourSign:1,phaseT:0,strafe:Math.random()<.5?-1:1});
+    px:fx,py:fy,stuckT:0,stuckN:0,detourT:0,detourSign:1,phaseT:0,strafe:Math.random()<.5?-1:1,
+    stagger:0,staggerAng:0,deathT:0});
 }
 function pickFoeType(){
   const day=S.day,bag=[['crawler',10]];
@@ -613,13 +733,7 @@ function enterNextDay(){
   });
   if(regrew){rebuildSolids();rebuildTileCost();fieldDirty=true;}
   auPhase(false);sfx('dawn');
-  const grown=expandField();
-  if(grown){
-    S.mode='dawn';S.dawnStep=-1;
-    banner(`第 ${S.day} 日 · 雾海退潮`,`陆地向外延伸 ${grown.r-grown.oldR} 格`,'good');
-    toast('旧滩涂化为陆地，外侧生出新的海岸','good');
-    if(!startReveal(grown,openDawn))openDawn();
-  }else openDawn();
+  openDawn();
 }
 function dawn(){
   if(S.mode!=='play')return;
@@ -634,14 +748,14 @@ function updateFoes(dt){
   rebuildFoeGrid();
   if(fieldDirty){rebuildTileCost();computeField(coreField,core.x,core.y);fieldDirty=false;plyFieldT=0;}
   plyFieldT-=dt;
-  const pt=tileIndex(P.x,P.y);
+  const pt=(P.y|0)*GRID+(P.x|0);
   let needPly=false;for(const f of foes)if(f.target==='player'){needPly=true;break;}
   if(!P.downed&&(needPly||S.phase==='night')&&(plyFieldT<=0||pt!==plyTile)){
     computeField(plyField,P.x,P.y);plyTile=pt;plyFieldT=.2;
   }
   for(const f of foes){
-    if(f.dead)continue;
-    f.anim+=dt*6;f.flash=Math.max(0,f.flash-dt);f.atkCd-=dt;f.retarget-=dt;
+    if(f.dead){f.deathT=(f.deathT||0)-dt;continue;}   // 尸体只推死亡动画，不再行动
+    f.anim+=dt*6;f.flash=Math.max(0,f.flash-dt);f.stagger=Math.max(0,(f.stagger||0)-dt);f.atkCd-=dt;f.retarget-=dt;
     f.detourT=Math.max(0,f.detourT-dt);f.phaseT=Math.max(0,f.phaseT-dt);
     updateFoeStatus(f,dt);
     if(f.dead)continue;
@@ -731,14 +845,77 @@ function updateFoes(dt){
       }
     }
   }
-  for(let i=foes.length-1;i>=0;i--)if(foes[i].dead)foes.splice(i,1);
+  for(let i=foes.length-1;i>=0;i--)if(foes[i].dead&&(foes[i].deathT||0)<=0)foes.splice(i,1);
   rebuildFoeGrid(); // 敌人移动后重建，箭塔索敌与弹体碰撞才不会查到旧坐标
+}
+function towerArrow(b,ang,spd,dmg,kind,extra){
+  shots.push(Object.assign({x:b.x,y:b.y,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,
+    type:'arrow',dmg,life:1.1,z:22,kind},extra));
 }
 function updateBuilds(dt){
   for(const b of builds){
     b.flash=Math.max(0,b.flash-dt);b.pulse+=dt;
     const def=BUILDS[b.type];
-    if(b.type==='tower'||b.type==='cannon'){
+    if(b.type==='tower'){
+      if(b.atkT>0)b.atkT=Math.max(0,b.atkT-dt);
+      // 升级中：金环环绕，停火；完成后升档、耐久回满并解锁新攻击方式
+      if(b.upT>0){
+        b.upT-=dt;
+        if(b.upT<=0){
+          b.upT=0;b.lv=clamp(b.upTo||b.lv+1,1,3);b.upTo=0;
+          const tier=towerTier(b);b.max=tier.hp;b.hp=tier.hp;
+          FX.cast('tower',b.x,b.y);FX.towerUpgrade(b.x,b.y);
+          floater(b.x,b.y-.4,tier.name,'#ffd166',true);sfx('level');
+          const news=tier.modes.filter(m=>!TOWER_TIERS[b.lv-2].modes.includes(m)).map(m=>TOWER_MODES[m].name);
+          toast(`${tier.name} · 解锁 ${news.join(' / ')}`,'good');
+          if(typeof towerSel!=='undefined'&&towerSel===b)refreshTowerPanel();
+        }
+        continue;
+      }
+      const tier=towerTier(b),mode=towerMode(b),range=def.range+tier.range;
+      b.cd-=dt;let best=null,bd=range;
+      forFoes(b.x,b.y,range,f=>{if(f.dead)return;const d=dist(b.x,b.y,f.x,f.y);if(d<bd){bd=d;best=f;}});
+      if(best){
+        const ta=Math.atan2(best.y-b.y,best.x-b.x);
+        let da=ta-b.ang;while(da>Math.PI)da-=TAU;while(da<-Math.PI)da+=TAU;
+        b.ang+=da*Math.min(1,dt*8);
+        if(b.cd<=0){
+          b.cd=mode.rate*tier.rate;b.flash=.08;b.atkT=.3;
+          const dmg=mode.dmg*tier.dmg*P.towerMult;
+          if(b.mode==='burst'){
+            towerArrow(b,b.ang,mode.spd,dmg,'burst');
+            b.burstLeft=mode.count-1;b.burstT=mode.gap;b.burstDmg=dmg;sfx('arrow');
+          }else if(b.mode==='fan'){
+            const n=mode.count,step=mode.spread*Math.PI/180/(n-1);
+            for(let i=0;i<n;i++)towerArrow(b,b.ang+(i-(n-1)/2)*step,mode.spd,dmg,'fan');
+            sfx('arrow');
+          }else if(b.mode==='lob'){
+            // 抛射：越过建筑直落目标点，按目标朝核心的移动方向做简单提前量
+            const d=dist(b.x,b.y,best.x,best.y),dur=Math.max(.35,d/mode.spd);
+            const la=Math.atan2(core.y-best.y,core.x-best.x);
+            const lead=Math.min(1.4,dur*.7)*best.spd*foeSlowMult(best);
+            shots.push({type:'lob',x:b.x,y:b.y,x0:b.x,y0:b.y,
+              tx:best.x+Math.cos(la)*lead,ty:best.y+Math.sin(la)*lead,
+              t:0,dur,arc:26+d*5,dmg,radius:mode.radius,z:22,kind:'lob'});
+            sfx('lob');
+          }else if(b.mode==='pierce'){
+            towerArrow(b,b.ang,mode.spd,dmg,'pierce',{pierce:mode.pierce,life:.8});
+            sfx('arrow');sfx('pierceArrow');
+          }else{
+            towerArrow(b,b.ang,mode.spd,dmg,'single');sfx('arrow');
+          }
+        }
+      }
+      // 连射补发：余箭沿当前弩向（b.ang 每帧追踪最近目标，目标丢失自动重锁）
+      if(b.burstLeft>0){
+        b.burstT-=dt;
+        if(b.burstT<=0){
+          b.burstT=TOWER_MODES.burst.gap;b.burstLeft--;
+          towerArrow(b,b.ang,TOWER_MODES.burst.spd,b.burstDmg,'burst');
+          b.flash=.06;b.atkT=.2;sfx('arrow');
+        }
+      }
+    }else if(b.type==='cannon'){
       b.cd-=dt;let best=null,bd=def.range;
       forFoes(b.x,b.y,def.range,f=>{if(f.dead)return;const d=dist(b.x,b.y,f.x,f.y);if(d<bd){bd=d;best=f;}});
       if(best){
@@ -747,8 +924,7 @@ function updateBuilds(dt){
         b.ang+=da*Math.min(1,dt*8);
         if(b.cd<=0){
           b.cd=def.rate;const dmg=def.dmg*P.towerMult;
-          if(b.type==='tower'){shots.push({x:b.x,y:b.y,vx:Math.cos(b.ang)*12,vy:Math.sin(b.ang)*12,type:'arrow',dmg,life:1,z:22});sfx('arrow');}
-          else{shots.push({x:b.x,y:b.y,vx:Math.cos(b.ang)*8,vy:Math.sin(b.ang)*8,type:'cannon',dmg,life:1.2,z:20});sfx('cannon');}
+          shots.push({x:b.x,y:b.y,vx:Math.cos(b.ang)*8,vy:Math.sin(b.ang)*8,type:'cannon',dmg,life:1.2,z:20});sfx('cannon');
           b.flash=.08;
         }
       }
@@ -771,14 +947,21 @@ function shotStepHit(s){
     forFoes(s.x,s.y,1.2,f=>{
       if(dead||f.dead)return;
       if(dist(s.x,s.y,f.x,f.y)<f.r+.22){
-        if(s.type==='wave'){
-          if(!s.hitSet)s.hitSet=new Set();
-          if(s.hitSet.has(f))return; // 同一目标只结算一次穿透
+        if(s.pierce){
+          // 读档后 Set 会退化成普通对象，重建即可（同一目标只结算一次穿透）
+          if(!(s.hitSet instanceof Set))s.hitSet=new Set();
+          if(s.hitSet.has(f))return;
           s.hitSet.add(f);
         }
         damageFoe(f,s.dmg,Math.atan2(s.vy,s.vx),false);
         if(s.type==='wave')FX.swordHit(f.x,f.y,Math.atan2(s.vy,s.vx),false);
-        if(s.type==='wave'){s.pierce--;if(s.pierce<=0)dead=true;}else dead=true;
+        if(s.kind==='pierce'){
+          puff(f.x,f.y,6,'#6fd8ff',3,.35,2.5);
+          ring(f.x,f.y,'rgba(111,216,255,.8)',.1,.7,.25);
+        }else if(s.kind==='fan'||s.kind==='burst'){
+          puff(s.x,s.y,3,TOWER_MODES[s.kind].col,2,.3,2);
+        }
+        if(s.pierce){s.pierce--;if(s.pierce<=0)dead=true;}else dead=true;
       }
     });
     return dead;
@@ -805,6 +988,22 @@ function shotStepHit(s){
 function updateShots(dt){
   for(let i=shots.length-1;i>=0;i--){
     const s=shots[i];
+    // 抛射箭：按飞行时间插值，越过一切障碍，落点范围结算
+    if(s.type==='lob'){
+      s.t+=dt;
+      const k=Math.min(1,s.t/s.dur);
+      s.x=lerp(s.x0,s.tx,k);s.y=lerp(s.y0,s.ty,k);
+      s.z=22+s.arc*4*k*(1-k);
+      if(k>=1){
+        ring(s.x,s.y,'rgba(255,180,84,.85)',.2,s.radius,.4);
+        puff(s.x,s.y,10,'#ffd166',3,.5,3);
+        puff(s.x,s.y,5,'#e8d9b0',1.6,.6,2.5);
+        for(const o of foes){if(o.dead)continue;
+          if(dist(s.x,s.y,o.x,o.y)<s.radius+o.r)damageFoe(o,s.dmg,Math.atan2(o.y-s.y,o.x-s.x),false);}
+        sfx('thud');shake(2);shots.splice(i,1);
+      }
+      continue;
+    }
     const steps=Math.min(8,Math.max(1,Math.ceil(Math.hypot(s.vx,s.vy)*dt/.25)));
     const sx=s.vx*dt/steps,sy=s.vy*dt/steps,st=dt/steps;
     let dead=false;
@@ -874,6 +1073,7 @@ function update(dt){
     if(S.mode!=='play')return; // 判胜/判负/黎明确定的同一帧不再推进战斗
   }
   if(P.downed){
+    cancelMelee();
     P.respT-=dt;
     if(P.respT<=0){
       P.downed=false;const[rx,ry]=freeSpawnNear(core.x+1.6,core.y);
@@ -892,12 +1092,15 @@ function update(dt){
       ghosts.push({x:P.x,y:P.y,t:0});
       if(Math.random()<.5)puff(P.x,P.y,1,'#8fe3d0',.5,.3,2);
     }else if(m>0){
-      dx/=m;dy/=m;moveCircle(P,dx*P.spd*moveSpeedMult()*dt,dy*P.spd*moveSpeedMult()*dt,.3,false);
+      dx/=m;dy/=m;
+      const chSlow=MELEE.charging?TUNE.spear.charge.slow:1;   // 蓄力时移速降低
+      moveCircle(P,dx*P.spd*moveSpeedMult()*chSlow*dt,dy*P.spd*moveSpeedMult()*chSlow*dt,.3,false);
       P.face=Math.atan2(dy,dx);P.anim+=dt*10;
     }else depenetrate(P,.3,false);
     P.atkCd-=dt;if(P.atkCd<=0)P.reload=false;P.swingT=Math.max(0,P.swingT-dt);
     P.dashCd=Math.max(0,P.dashCd-dt);P.ifr=Math.max(0,P.ifr-dt);P.hurtT=Math.max(0,P.hurtT-dt);
     gainMana(manaRegenRate()*dt);
+    updateMelee(dt);
     autoAttack();
   }
   updateSpellState(dt);

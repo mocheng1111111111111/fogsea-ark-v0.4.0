@@ -294,7 +294,7 @@ function engraveCard(uid,targetSlot,dragRect){
   if(displaced)addHandCard(displaced,idx,toRect);
   if(typeof syncSlotEls==='function')syncSlotEls();
   pulseSlot(slot,true);
-  if(isSigilId(card.id))bumpSeen('sigil',card.id);else bumpSeen('play',card.id);
+  if(def.sigilOnly)bumpSeen('sigil',card.id);else bumpSeen('play',card.id);
   toast(displaced?'替换 '+def.name:'已刻印 '+def.name,'good');sfx('level');
   return true;
 }
@@ -363,7 +363,12 @@ function playCard(uid,tx,ty){
   S.stats.played++;bumpSeen('play',def.id);
   if(def.kind==='build'){
     const b=BUILDS[def.build];
-    builds.push({type:def.build,x:tx,y:ty,hp:b.hp,max:b.hp,r:b.r,cd:rand(.2,.8),ang:0,flash:0,pulse:0});
+    const nb={type:def.build,x:tx,y:ty,hp:b.hp,max:b.hp,r:b.r,cd:rand(.2,.8),ang:0,flash:0,pulse:0};
+    if(def.build==='tower'){
+      Object.assign(nb,{lv:1,mode:'single',upT:0,upTo:0,atkT:0,burstLeft:0,burstT:0,burstDmg:0});
+      if(!S.hints.towerPanel){S.hints.towerPanel=true;toast('点击箭塔塔身：切换攻击方式 / 升级','good');}
+    }
+    builds.push(nb);
     bumpSeen('build',def.build);
     rebuildSolids();rebuildTileCost();fieldDirty=true;
     FX.cast(def.build,tx,ty);
@@ -475,14 +480,8 @@ function applyFuse(def,tx,ty){
     floater(P.x,P.y,'抽 '+n+' 张',q.c1,true);
   }
   if(def.refill){gainMana(P.maxEn-P.en);if(def.fx)FX.cast(def.fx,P.x,P.y);}
-  // 汲能刻印拖地释放：按卡面 manaGain 回一大管雾能（声明式，不写死卡名）
-  if(def.manaGain){
-    const got=gainMana(def.manaGain);
-    if(def.fx)FX.cast(def.fx,P.x,P.y);
-    if(got>0)floater(P.x,P.y,'+'+Math.round(got)+' '+manaLabel(),q.c1,true);
-  }
   if(def.dashReset)P.dashCd=0;
-  if(def.refill||def.dashReset||def.manaGain)sfx(def.sfx||'nova');
+  if(def.refill||def.dashReset)sfx(def.sfx||'nova');
   if(def.heal){
     healPlayer(def.heal);
     if(def.fx)FX.cast(def.fx,P.x,P.y);
@@ -653,5 +652,5 @@ function ring(x,y,col,r0,r1,life=.4){
   const p=newPart();p.x=x;p.y=y;p.z=0;p.ring=true;p.r0=r0;p.r1=r1;p.life=life;p.max=life;p.col=col;parts.push(p);
 }
 function floater(x,y,txt,col,big){if(floats.length>34)floats.shift();floats.push({x,y,txt,col,life:.9,big});}
-function shake(m){if(!reduceMotion)cam.shake=Math.min(14,cam.shake+m);}
+function shake(m){if(save.shake&&!reduceMotion)cam.shake=Math.min(14,cam.shake+m);}
 

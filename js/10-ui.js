@@ -151,17 +151,18 @@ function syncHUD(){
   UI.coreFx.style.opacity=crit?(.5+.3*Math.sin(S.elapsed*4)).toFixed(2):0;
   const nc=!P.downed&&dist(P.x,P.y,core.x,core.y)<2.8&&core.hp<core.max;
   if(UI.repair._s!==nc){UI.repair._s=nc;UI.repair.classList.toggle('show',nc);}
+  syncTowerPanel();
   syncHand(false);
 }
 function refreshRes(bump){
   const row=$('resRow');
   if(!row.children.length){
-    row.innerHTML=['wood','stone','crys'].map(k=>
-      `<span class="resChip" id="res_${k}" style="color:${RESCOL[k]}">${svg(k==='crys'?'crys':k,13)}<b id="resN_${k}">0</b></span>`).join('');
-    UI.resN={wood:$('resN_wood'),stone:$('resN_stone'),crys:$('resN_crys')};
-    UI.resChip={wood:$('res_wood'),stone:$('res_stone'),crys:$('res_crys')};
+    row.innerHTML=RES_KEYS.map(k=>
+      `<span class="resChip" id="res_${k}" style="color:${RESCOL[k]}">${svg(k,13)}<b id="resN_${k}">0</b></span>`).join('');
+    UI.resN={};UI.resChip={};
+    for(const k of RES_KEYS){UI.resN[k]=$('resN_'+k);UI.resChip[k]=$('res_'+k);}
   }
-  for(const k of ['wood','stone','crys']){
+  for(const k of RES_KEYS){
     setTxt(UI.resN[k],res[k]);
     if(bump===k){const el=UI.resChip[k];el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump');}
   }
@@ -225,15 +226,17 @@ const CODEX=[
      ['修复消耗',TUNE.core.repair.wood+' 木 + '+TUNE.core.repair.stone+' 石'],
      ['单次修复','+'+TUNE.core.repair.heal],['白昼自愈',TUNE.core.regen+' /秒'],['黎明恢复','+'+TUNE.core.dawnHeal]],
    rel:['keeper','c_mend','wood','stone']},
-  ...[['wood','木材','wood','tree','采集或烧毁树木获得。既是资源也是卡牌费用，没有第二种货币。','木墙 / 箭塔 / 图腾 / 箭雨',['c_wall','c_tower','c_rain']],
-      ['stone','石料','stone','rock','敲碎岩石获得，需 '+TUNE.node.hits.rock+' 次采集命中。远程火力与扩容的主要费用。','箭塔 / 雾晶炮 / 扩容',['c_tower','c_cannon','c_expand']],
-      ['crys','雾晶','crys','crys','雾中凝结的能量。矿脉与击杀雾裔均可获得，高阶卡牌的燃料。','雾晶炮 / 雾晶雷 / 灯焰护盾',['c_cannon','c_mine','c_ward']]]
+  ...[['wood','木材','wood','tree','采集或烧毁树木获得。小型树产 1 木，大型树产 2 木。既是资源也是卡牌费用。','石墙 / 箭塔 / 图腾 / 箭雨',['c_wall','c_tower','c_rain']],
+      ['stone','石料','stone','rock','敲碎岩石获得，需 '+TUNE.node.hits.rock+' 次采集命中。小型岩产 1 石，大型岩产 2 石。','箭塔 / 雾晶炮 / 扩容',['c_tower','c_cannon','c_expand']],
+      ['crys','雾晶','crys','crys','雾中凝结的蓝色能量。矿脉与击杀雾裔均可获得，高阶卡牌的燃料。','雾晶炮 / 雾晶雷 / 灯焰护盾',['c_cannon','c_mine','c_ward']],
+      ['crysP','紫雾晶','crysP','crysP','雾中凝结的紫色能量晶。小型矿脉产 1 枚，大型矿脉产 2 枚。','储备材料 · 后续阶段开放用途',['crys']]]
     .map(([id,name,icon,sprite,desc,use,rel])=>{
-      const src={wood:'tree',stone:'rock',crys:'crys'}[id];
+      const src={wood:'tree',stone:'rock',crys:'crys',crysP:'crysP'}[id];
       const y=TUNE.node.yield[src],hits=TUNE.node.hits[src];
+      const yStr='小型 '+y.small+' / 大型 '+y.large;
       const stats=()=>[['当前库存',res[id]],
-        ...(id==='crys'?([['矿脉产出',y[0]+'–'+y[1]],['击杀掉落',Object.values(FOES).map(f=>f.crysDrop).join(' / ')],['倒下损失','−'+Math.round((1-TUNE.down.crysKeep)*100)+'%']]):
-          ([['来源',name+' · '+hits+' 次挥刃'],['单次产出',y[0]+'–'+y[1]],['用途',use]]))];
+        ...(id==='crys'?([['矿脉产出',yStr],['击杀掉落',Object.values(FOES).map(f=>f.crysDrop).join(' / ')],['倒下损失','−'+Math.round((1-TUNE.down.crysKeep)*100)+'%']]):
+          ([['来源',name+' · '+hits+' 次挥刃'],['采集产出',yStr],['用途',use]]))];
       return {id,cat:'res',name,icon,color:RESCOL[id],sprite,desc,stats,rel};
     }),
   ...CARD_IDS.filter(id=>!CDEFS[id].sigilOnly).map(id=>{
@@ -252,6 +255,12 @@ const CODEX=[
           if(b.dmg)s.push(['伤害',(b.dmg*P.towerMult).toFixed(1)]);
           if(b.rate)s.push(['间隔',b.rate+' 秒']);
           if(b.regen)s.push(['回蓝',b.regen+' /秒'],['范围',b.range+' 格']);
+          if(d.build==='tower'){
+            s.push(['攻击方式',TOWER_MODE_IDS.map(id=>TOWER_MODES[id].name).join(' / ')]);
+            s.push(['升级路线',TOWER_TIERS.map(t=>t.name).join(' → ')]);
+            s.push(['升级消耗',TOWER_TIERS.slice(0,2).map(t=>Object.entries(t.up).map(([k,v])=>v+RESNAME[k]).join(' ')).join(' / ')]);
+            s.push(['操作','点击场上塔身切换 / 升级']);
+          }
           s.push(['场上数量',builds.filter(x=>x.type===d.build).length]);
         }
         if(d.radius)s.push(['作用半径',d.radius+' 格'],['伤害',d.dmg]);
@@ -299,11 +308,10 @@ const CODEX=[
     stats:()=>[['稀有度',RARNAME[b.rar]],['叠加上限',b.max?b.max+' 层':'无上限'],
       ['本局叠加','×'+(P.stacks[b.id]||0)],['累计选用',save.seen.card[b.id]||0]],
     rel:['dawn','keeper','hand']})),
-  ...ALL_SIGIL_IDS.map(id=>{const m=sigilMeta(id),c=CDEFS[id];
-    const usage=c.sigilOnly?'纯数值刻印不能拖地释放。':'这张牌也能拿在手里拖到地上释放。';
-    return {id:'s_'+id,cat:'sigil',name:m.n,icon:m.icon,color:m.color,
-      desc:sigilDesc(id)+'。卡牌从牌库抽到后拖入武器槽位，同种可叠装但受牌库张数限制；'+usage,
-      tags:sigilTags(m.spell?c:SIGILS[id]),badge:()=>{const n=cardTotal(id);return n?'×'+n:'';},
+  ...SIGIL_IDS.map(id=>{const s=SIGILS[id];
+    return {id:'s_'+id,cat:'sigil',name:s.n,icon:s.icon,color:s.color,
+      desc:sigilDesc(id)+'。卡牌从牌库抽到后拖入武器槽位，同种可叠装但受牌库张数限制；纯数值刻印不能拖地释放。',
+      tags:sigilTags(s),badge:()=>{const n=cardTotal(id);return n?'×'+n:'';},
       stats:()=>[['效果',sigilDesc(id)],
         ['牌库中',cardTotal(id)+' 张'],
         ['本局持有',(P.sigils||[]).filter(x=>x&&x.id===id).length+' 份'],
@@ -331,7 +339,7 @@ const CODEX=[
   {id:'dawn',cat:'term',name:'黎明回合',icon:'sun',color:'#ffb454',
    desc:'每次天亮进入两步选择：拾获卡牌、灯芯祝福，各 3 选 1，均可跳过；随后抽满手牌。刻印已改为卡牌，从牌库抽到后拖入武器槽位。',
    stats:()=>[['白昼时长',DAY_LEN+' 秒'],['当前日数',S.day],['额外抽牌',P.bonusDraw+' 张'],
-     ['核心自愈',TUNE.core.regen+' /秒'],['刻印卡',ALL_SIGIL_IDS.length+' 种'],
+     ['核心自愈',TUNE.core.regen+' /秒'],['刻印卡',SIGIL_IDS.length+SIGIL_SPELL_IDS.length+' 种'],
      ['刻印槽位',(P.sigils||[]).filter(Boolean).length+' / '+sigilCap()]],rel:['hand','deck','b_blade']},
   {id:'tide',cat:'term',name:'雾潮',icon:'fog',color:'#a06bff',
    desc:'夜间敌潮，自岛缘分批刷新。夜晚构筑牌封存，只能打瞬发牌——白天没铺好，晚上就得靠操作。',
@@ -397,7 +405,7 @@ function sizeCodexCv(){
   cxCv.width=Math.floor(cxW*DPR);cxCv.height=Math.floor(cxH*DPR);
 }
 function cxSeenCount(){
-  const groups={foe:Object.keys(FOES),card:BLESSINGS.map(b=>b.id),play:CARD_IDS,sigil:ALL_SIGIL_IDS};
+  const groups={foe:Object.keys(FOES),card:BLESSINGS.map(b=>b.id),play:CARD_IDS,sigil:SIGIL_IDS};
   let n=0;
   for(const k in groups)for(const id of groups[k])if(save.seen[k][id]>0)n++;
   return n;
@@ -432,8 +440,8 @@ function cxRenderList(){
   }
   if(!cxFiltered.some(e=>e.id===cxSel))cxSelect(cxFiltered.length?cxFiltered[0].id:null,false);
   else cxSelect(cxSel,false);
-  const track=Object.keys(FOES).length+BLESSINGS.length+CARD_IDS.length+ALL_SIGIL_IDS.length,got=cxSeenCount();
-  $('cxCount').textContent=`${CODEX.length} 条 · 当前显示 ${cxFiltered.length} · 收集 ${got}/${track}`;
+  const track=Object.keys(FOES).length+BLESSINGS.length+CARD_IDS.length+SIGIL_IDS.length,got=cxSeenCount();
+  $('cxCount').textContent=`共 ${CODEX.length} 条 · 显示 ${cxFiltered.length} 条 · 已记录 ${got}/${track}`;
   $('cxProgFill').style.width=clamp(got/track,0,1)*100+'%';
 }
 function cxSelect(id,scroll){
@@ -494,17 +502,18 @@ function cxDrawPreview(dt){
     ctx.beginPath();ctx.moveTo(groundX,groundY);ctx.lineTo(0,front);ctx.lineTo(0,front+8);ctx.lineTo(groundX,groundY+8);ctx.closePath();ctx.fill();
     ctx.strokeStyle='rgba(143,227,208,.28)';ctx.lineWidth=1;
     ctx.beginPath();ctx.moveTo(0,back);ctx.lineTo(groundX,groundY);ctx.lineTo(0,front);ctx.lineTo(-groundX,groundY);ctx.closePath();ctx.stroke();
-    const gk=(k==='crys'||k==='cannon')?'cyan':k==='totem'?'leaf':
-      (k==='crawler'||k==='spitter'||k==='brute'||k==='boss')?'violet':'amber';
+    const gk=(k==='crys'||k==='cannon')?'cyan':(k==='crysP'||k==='crawler'||k==='spitter'||k==='brute'||k==='boss')?'violet':
+      k==='totem'?'leaf':'amber';
     ctx.globalCompositeOperation='lighter';ctx.globalAlpha=.45;
     ctx.drawImage(GLOW[gk],-72,-104,144,144);
     ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
     const t=cxT;
     if(k==='player')drawPlayer({x:0,y:0,downed:false,moving:false,anim:0,face:.6,ifr:0,swingT:0});
     else if(k==='core'){ctx.save();ctx.scale(coreScale,coreScale);drawCore({x:0,y:0,hp:1,max:1,flash:0});ctx.restore();}
-    else if(k==='tree')drawTree({type:'tree',x:0,y:0,alive:true,shake:0,sway:0,s:1.15});
-    else if(k==='rock')drawRock({type:'rock',x:0,y:0,alive:true,shake:0,sway:0,s:1.25});
-    else if(k==='crys')drawCrys({type:'crys',x:0,y:0,alive:true,shake:0,sway:0,s:1.3});
+    else if(k==='tree')drawTree({type:'tree',x:0,y:0,alive:true,shake:0,sway:0,size:'large',s:1.15});
+    else if(k==='rock')drawRock({type:'rock',x:0,y:0,alive:true,shake:0,sway:0,size:'large',s:1.25});
+    else if(k==='crys')drawCrys({type:'crys',x:0,y:0,alive:true,shake:0,sway:0,size:'large',s:1.3});
+    else if(k==='crysP')drawCrys({type:'crysP',x:0,y:0,alive:true,shake:0,sway:0,size:'large',s:1.3});
     else if(BUILDS[k]){ctx.save();ctx.scale(1.25,1.25);
       drawBuild({type:k,x:0,y:0,hp:1,max:1,r:.4,flash:0,pulse:t,ang:Math.sin(t*.6)*.9});ctx.restore();}
     else if(FOES[k]){const s=FOES[k].spriteScale;
@@ -535,3 +544,77 @@ $('cxSearch').addEventListener('input',e=>{cxQuery=e.target.value;cxRenderList()
 $('btnCodexMenu').addEventListener('click',()=>openCodex('menu'));
 $('btnCodexPause').addEventListener('click',()=>openCodex('pause'));
 
+
+/* ---------------- 箭塔控制面板 ----------------
+   点击场上箭塔打开：切换攻击方式（按档位解锁）+ 升级。
+   面板跟随塔身屏幕坐标，数值与解锁状态全部派生自 TOWER_MODES / TOWER_TIERS。 */
+let towerSel=null;
+function towerAt(x,y){
+  let best=null,bd=.85;
+  for(const b of builds){if(b.type!=='tower')continue;
+    const d=dist(x,y,b.x,b.y);if(d<bd){bd=d;best=b;}}
+  return best;
+}
+function openTowerPanel(b){towerSel=b;refreshTowerPanel();$('towerPanel').style.display='';sfx('ui');}
+function closeTowerPanel(){towerSel=null;$('towerPanel').style.display='none';}
+function refreshTowerPanel(){
+  const b=towerSel;if(!b)return;
+  const tier=towerTier(b),lv=b.lv||1;
+  $('tpIcon').innerHTML=svg('tower',22,'#8fe3d0');
+  setTxt($('tpName'),tier.name);
+  const modes=$('tpModes');
+  modes.innerHTML=TOWER_MODE_IDS.map(id=>{
+    const m=TOWER_MODES[id],un=tier.modes.includes(id),sel=(b.mode||'single')===id;
+    const need=un?'':(TOWER_TIERS[1].modes.includes(id)?'精锐':'传奇');
+    return `<button class="tpMode${sel?' sel':''}${un?'':' lock'}" data-m="${id}" style="--mc:${m.col}" title="${m.desc}">
+      ${svg(m.icon,18)}<span>${m.name}</span>${un?'':`<i>${need}解锁</i>`}</button>`;
+  }).join('');
+  modes.querySelectorAll('.tpMode').forEach(el=>el.addEventListener('click',()=>{
+    const id=el.dataset.m,tb=towerSel;if(!tb)return;
+    if(!towerTier(tb).modes.includes(id)){toast(`升级后解锁「${TOWER_MODES[id].name}」`,'warn');sfx('deny');return;}
+    if(tb.mode===id)return;
+    tb.mode=id;tb.burstLeft=0;
+    FX.towerMode(tb.x,tb.y,TOWER_MODES[id].col);
+    floater(tb.x,tb.y-.5,TOWER_MODES[id].name,TOWER_MODES[id].col);
+    sfx('swap');refreshTowerPanel();
+  }));
+  const m=towerMode(b),dmg=m.dmg*tier.dmg*P.towerMult,cnt=m.count?m.count+'×':'';
+  $('tpDesc').innerHTML=`<b style="color:${m.col}">${m.name}</b> · ${m.desc}<br>每 ${(m.rate*tier.rate).toFixed(2)} 秒 · ${cnt}${dmg.toFixed(1)} 伤害 · 射程 ${towerRange(b).toFixed(1)} 格`;
+  const up=$('tpUp');
+  if(b.upT>0){up.className='tpUp busy';up.innerHTML='升级中…';up.disabled=true;}
+  else if(lv>=3){up.className='tpUp max';up.innerHTML='已达传奇形态';up.disabled=true;}
+  else{
+    const next=TOWER_TIERS[lv],cost={cost:next.up};
+    up.className='tpUp';up.disabled=!afford(cost);
+    up.innerHTML=`升级为 ${next.name} ${costHtml(cost,true)}`;
+  }
+}
+function syncTowerPanel(){
+  const p=$('towerPanel');if(!p)return;
+  if(!towerSel||S.mode!=='play'||builds.indexOf(towerSel)<0){
+    if(towerSel&&builds.indexOf(towerSel)<0)towerSel=null;
+    p.style.display='none';return;
+  }
+  const b=towerSel;
+  p.style.display='';
+  setTxt($('tpSub'),`等级 ${b.lv||1}/3 · 耐久 ${Math.ceil(b.hp)}/${b.max}`);
+  const up=$('tpUp');
+  if(b.upT>0){if(!up.classList.contains('busy'))refreshTowerPanel();}
+  else if((b.lv||1)<3&&up.disabled===afford({cost:TOWER_TIERS[b.lv].up}))refreshTowerPanel();
+  const cp=proj(cam.x,cam.y),pp=proj(b.x,b.y);
+  const sx=(pp[0]-cp[0])*cam.z+W/2+cam.sx,sy=(pp[1]-cp[1])*cam.z+H/2+cam.sy;
+  const pw=p.offsetWidth||272,ph=p.offsetHeight||230;
+  let left=sx+34;if(left+pw>W-10)left=sx-34-pw;
+  p.style.left=clamp(left,10,Math.max(10,W-pw-10))+'px';
+  p.style.top=clamp(sy-ph*.6,64,Math.max(64,H-ph-186))+'px';
+}
+$('tpClose').addEventListener('click',closeTowerPanel);
+$('tpUp').addEventListener('click',()=>{
+  const b=towerSel;if(!b||b.upT>0||(b.lv||1)>=3)return;
+  const cost={cost:TOWER_TIERS[b.lv].up};
+  if(!afford(cost)){toast('资源不足','warn');sfx('deny');return;}
+  payCost(cost);
+  b.upT=TOWER_UP_TIME;b.upTo=b.lv+1;b.burstLeft=0;
+  FX.towerUpgrade(b.x,b.y,true);sfx('build');
+  refreshTowerPanel();
+});

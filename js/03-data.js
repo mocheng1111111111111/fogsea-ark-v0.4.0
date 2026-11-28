@@ -4,18 +4,42 @@
    新增敌人/状态/机制时优先在此登记，再让逻辑与图鉴按 id 引用。 */
 const TUNE={
   core:{max:600,repair:{wood:10,stone:6,heal:70},dawnHeal:40,regen:1},
-  node:{hits:{crys:3,rock:4,tree:3},yield:{crys:[3,5],tree:[4,6],rock:[4,6]},dropCap:8},
+  // 资源节点大小由独立配置控制：largeChance 掷出大小，scale 只是各大小的贴图缩放区间。
+  // 产量只看 size（小型 1 / 大型 2），逻辑不得从贴图缩放 s 反推大小。
+  node:{hits:{crys:3,crysP:3,rock:4,tree:3},
+    size:{largeChance:.4,scale:{small:[.8,.95],large:[1.1,1.3]}},
+    count:{tree:24,rock:14,crys:6,crysP:4},
+    yield:{tree:{small:1,large:2},rock:{small:1,large:2},crys:{small:1,large:2},crysP:{small:1,large:2}},
+    dropCap:8},
   player:{baseDmg:12,baseRange:1.75},
   // 伤害倍率：默认 1 不改变现有平衡；近战=剑挥砍/剑气，法术=法术牌/法杖/反应/风暴/灼烧
   dmgMul:{melee:1,spell:1},
   dash:{dur:.16,iframe:.28,mult:3.4},
+  // 长矛招式表：windup 起手 / active 命中窗口 / dur 整段时长（秒）；reach 为 P.range 的倍率，
+  // arc 是突刺锥形半角（横扫用 sweep 全弧）。伤害只在命中窗口内、矛尖实际触及目标时结算，
+  // 逻辑与木偶视觉共用同一时间轴（meleeReach / meleePose），不得各自另算。
+  spear:{
+    comboWindow:1.05,rest:.42,
+    moves:{
+      thrust:{windup:.07,active:.10,dur:.30,reach:1,arc:.42,mul:1,knock:3.2,shake:0},
+      rapid:{windup:.04,active:.08,dur:.22,reach:.95,arc:.40,mul:.8,knock:2.4,shake:0},
+      sweep:{windup:.09,active:.16,dur:.38,reach:.95,sweep:2.3,mul:1.15,knock:4.2,shake:2},
+      charge:{windup:.12,active:.14,dur:.42,reach:1.25,arc:.34,mul:1,knock:5,shake:4},
+      dash:{windup:0,active:.26,dur:.26,reach:1.05,arc:.55,mul:.9,knock:5.5,shake:3},
+      finisher:{windup:.16,active:.12,dur:.50,reach:1.15,arc:.5,mul:2.2,knock:6,shake:6}
+    },
+    charge:{time:.75,minMul:1.5,maxMul:3,reachBonus:.35,slow:.55,lunge:.5},
+    finisher:{hpFrac:.22},
+    blood:{hit:5,crit:9,kill:10},
+    stagger:.22,deathT:.5
+  },
   nova:{cost:60,dmg:30,radius:3.1,radiusPer:.12},
   down:{time:3,hpRatio:.6,crysKeep:.8,iframe:2,en:50},
   spell:{range:7.5,reachPer:.20},
   reaction:{window:2,cooldown:1.5},
   fireSpread:{radius:1.35,treeTick:.6,treeHits:3},
   ember:{perNight:3,killsDiv:8,winBonus:12},
-  resourceDrop:{tree:'wood',rock:'stone',crys:'crys'},
+  resourceDrop:{tree:'wood',rock:'stone',crys:'crys',crysP:'crysP'},
   fusion:{crys:5}, // 熔铸手续费：两张源牌回弃牌堆，产物打出后不再回收
   weapon:{repeatDelay:.14,spread:2}, // 补发间隔（秒）；原生散布：每次施放在瞄准角上随机 ±spread 度
   deck:{shuffleFloor:8}, // 抽牌堆降到 8 张就把弃牌堆并回来重洗
@@ -23,12 +47,38 @@ const TUNE={
 };
 /* ---------------- 建筑 & 敌人定义 ---------------- */
 const BUILDS={
-  wall:{name:'木墙',hp:130,r:.46},
+  wall:{name:'石墙',hp:130,r:.46},
   tower:{name:'箭塔',hp:95,r:.42,range:5.6,dmg:9,rate:.85},
   totem:{name:'愈灵图腾',hp:75,r:.36,range:3.2,heal:4},
   cannon:{name:'雾晶炮',hp:115,r:.46,range:6.6,dmg:26,rate:2.4},
   manawell:{name:'法力之井',hp:80,r:.40,range:3.4,regen:3}
 };
+/* ---------------- 箭塔攻击方式 & 升级档位 ----------------
+   五种攻击方式共用一张表：逻辑（07-combat）、渲染（09-render）、
+   塔身面板与图鉴（10-ui）都按 id 引用，改数值只改这里。
+   dmg/rate 为普通档基准；档位倍率见 TOWER_TIERS。 */
+const TOWER_MODES={
+  single:{name:'单发射击',icon:'reach',col:'#8fe3d0',dmg:9,rate:.85,spd:12,
+    desc:'精准单箭，稳定输出。'},
+  burst:{name:'连射',icon:'sigBurst',col:'#ffd166',dmg:4,rate:1.15,count:3,gap:.09,spd:14,
+    desc:'短间隔三连箭，压制单个目标。'},
+  lob:{name:'抛射攻击',icon:'rain',col:'#ffb454',dmg:16,rate:1.7,radius:1.25,spd:7,
+    desc:'抛物线越过障碍，落点范围伤害。'},
+  fan:{name:'散射攻击',icon:'sigScatter',col:'#57e6ff',dmg:4,rate:1.25,count:5,spread:52,spd:12,
+    desc:'扇面五箭，覆盖成片敌群。'},
+  pierce:{name:'穿透射击',icon:'bolt',col:'#6fd8ff',dmg:13,rate:1.3,pierce:4,spd:18,
+    desc:'高速贯穿箭，一线最多穿透 4 个敌人。'}
+};
+const TOWER_MODE_IDS=Object.keys(TOWER_MODES);
+const TOWER_TIERS=[
+  {name:'普通箭塔',hp:95,dmg:1,rate:1,range:0,modes:['single'],up:{wood:14,stone:8}},
+  {name:'精锐箭塔',hp:150,dmg:1.35,rate:.92,range:.6,modes:['single','burst','lob'],up:{wood:12,stone:12,crys:10}},
+  {name:'传奇箭塔',hp:220,dmg:1.8,rate:.85,range:1.2,modes:TOWER_MODE_IDS,up:null}
+];
+const TOWER_UP_TIME=1.4;
+const towerTier=b=>TOWER_TIERS[clamp((b.lv||1)-1,0,2)];
+const towerMode=b=>TOWER_MODES[b.mode]||TOWER_MODES.single;
+const towerRange=b=>BUILDS.tower.range+towerTier(b).range;
 /* enemy meta：firstNight / crysDrop 供刷怪与图鉴共用；
    spitter 的射击参数、boss 的召唤与践踏参数一并归入，新增敌人只需在此登记。 */
 const FOES={
@@ -84,10 +134,10 @@ function spellFxTime(def){return SPELL_FX_TIME[def&&(def.fx||def.id)]||(def&&def
 const SPELL_SHOT_SPEED={sp_fireball:13,sp_frostbolt:16,sp_magicmissile:20};
 function spellShotSpeed(def){return (def&&def.shotSpeed)||SPELL_SHOT_SPEED[def&&(def.fx||def.id)]||16;}
 const CDEFS={
-  wall:{id:'wall',kind:'build',build:'wall',name:'木墙',icon:'wall',color:'#e0b070',cost:{wood:8},
-    desc:'筑起木墙阻挡雾裔。打出后卡牌回到弃牌堆，可再次抽到。',w:26},
+  wall:{id:'wall',kind:'build',build:'wall',name:'石墙',icon:'wall',color:'#9aa3b8',cost:{wood:8},
+    desc:'筑起草皮石墙阻挡雾裔。打出后卡牌回到弃牌堆，可再次抽到。',w:26},
   tower:{id:'tower',kind:'build',build:'tower',name:'箭塔',icon:'tower',color:'#8fe3d0',cost:{wood:12,stone:6},
-    desc:'自动射击 5.6 格内最近雾裔，每 0.85 秒 9 点伤害。',w:24},
+    desc:'自动射击 5.6 格内最近雾裔，每 0.85 秒 9 点伤害。点击场上箭塔可切换攻击方式并升级：普通 → 精锐 → 传奇，逐步解锁连射、抛射、散射与穿透。',w:24},
   totem:{id:'totem',kind:'build',build:'totem',name:'愈灵图腾',icon:'totem',color:'#6fe08a',cost:{wood:10,crys:4},
     desc:'每秒为 3.2 格内的守灯人恢复 4 点生命。',w:16},
   cannon:{id:'cannon',kind:'build',build:'cannon',name:'雾晶炮',icon:'cannon',color:'#57e6ff',cost:{stone:10,crys:10},
@@ -107,10 +157,6 @@ const CDEFS={
     draw:2,fx:'tactic',desc:'立刻抽 2 张牌。循环牌库的关键。',w:14},
   surge:{id:'surge',kind:'instant',target:'self',name:'雾能充盈',icon:'surge',color:'#57e6ff',cost:{crys:3},
     fx:'surge',refill:true,dashReset:true,desc:'当前资源立即回满，冲刺冷却清零。',w:9},
-  siphon:{id:'siphon',kind:'instant',target:'self',sigil:true,name:'汲能刻印',short:'汲能',icon:'surge',color:'#57e6ff',cost:{},
-    fx:'surge',manaGain:50,sigilGain:8,
-    sigilBrief:'挂在左侧法术上 · 每次施放回复 8 点雾能 · 不耗雾能',
-    desc:'拖地释放：立即回复 50 点雾能。装入法杖挂在法术右侧：每次施放额外回复 8 点雾能，不耗雾能。',w:11},
   expand:{id:'expand',kind:'utility',target:'self',name:'扩容',icon:'expand',color:'#ffb454',cost:{wood:10,stone:6},
     draw:1,desc:'手牌上限 +1（最高 10，法师 12），并立即抽 1 张。满上限后不再出现。',w:11},
   // 拆解牌：拖到任意一张手牌上（等同「融合」），按回收率返还目标牌造价，两牌回弃牌堆
@@ -127,35 +173,35 @@ const CDEFS={
   sp_arcbolt:{id:'sp_arcbolt',shape:'single',elem:'arcane',weaponAttack:true,dmg:10,
     status:{kind:'mark',n:1}},
   sp_kindling:{id:'sp_kindling',kind:'instant',target:'point',shape:'point',elem:'fire',cls:'mage',basic:true,sigil:true,fx:'sp_fireball',
-    name:'引火术',icon:'flame',color:ELEMCOL.fire,cost:{},mana:15,radius:1.35,dmg:8,spreadFire:true,castDelay:.55,
+    name:'引火术',icon:'flame',color:ELEMCOL.fire,cost:{},mana:15,radius:1.35,dmg:8,spreadFire:true,
     status:{kind:'burn',n:1},desc:'1.35 格内造成 8 点火伤并附加灼烧，可引燃邻近敌人与树木。',w:10,wNonMage:7},
   sp_frostpatch:{id:'sp_frostpatch',kind:'instant',target:'point',shape:'point',elem:'frost',cls:'mage',basic:true,sigil:true,fx:'sp_frostbolt',
-    name:'霜痕',icon:'snow',color:ELEMCOL.frost,cost:{},mana:15,radius:1.9,dmg:8,castDelay:.55,
+    name:'霜痕',icon:'snow',color:ELEMCOL.frost,cost:{},mana:15,radius:1.9,dmg:8,
     status:{kind:'chill',n:2},desc:'1.9 格内造成 8 点冰伤并附加 2 层冰缓。',w:10,wNonMage:7},
   sp_arcaneneedle:{id:'sp_arcaneneedle',kind:'instant',target:'point',shape:'single',elem:'arcane',cls:'mage',basic:true,sigil:true,fx:'sp_arcbolt',
-    name:'奥术针',icon:'rune',color:ELEMCOL.arcane,cost:{},mana:15,radius:1.1,dmg:24,castDelay:.60,
+    name:'奥术针',icon:'rune',color:ELEMCOL.arcane,cost:{},mana:15,radius:1.1,dmg:24,
     status:{kind:'mark',n:1},desc:'命中落点 1.1 格内最近的敌人，造成 24 点奥术伤害并附加标记。',w:10,wNonMage:7},
   sp_emberburst:{id:'sp_emberburst',kind:'instant',target:'point',shape:'point',elem:'fire',cls:'mage',basic:true,sigil:true,
     name:'余烬爆发',icon:'emberburst',color:ELEMCOL.fire,cost:{},mana:30,radius:2.2,dmg:30,
     status:{kind:'burn',n:2},desc:'指定区域 2.2 格内 30 火焰伤害，附加 2 层灼烧。',w:10,wNonMage:5},
   // 烈焰冲击是天降：落点固定、垂直落下，没有水平弹道可拦，故不标 proj
   sp_flameimpact:{id:'sp_flameimpact',kind:'instant',target:'point',shape:'point',elem:'fire',cls:'mage',core:true,sigil:true,
-    name:'烈焰冲击',icon:'flame',color:ELEMCOL.fire,cost:{},mana:45,radius:1.9,dmg:55,castDelay:1.20,
+    name:'烈焰冲击',icon:'flame',color:ELEMCOL.fire,cost:{},mana:45,radius:1.9,dmg:55,
     status:{kind:'burn',n:3},desc:'核心火系法术：1.9 格内 55 火焰伤害，附加 3 层灼烧。',w:0},
   sp_flamedetonate:{id:'sp_flamedetonate',kind:'instant',target:'point',shape:'consume',elem:'fire',cls:'mage',core:true,sigil:true,
-    name:'火焰引爆',icon:'emberburst',color:ELEMCOL.fire,cost:{},mana:30,radius:2.6,dmg:12,castDelay:1.00,
+    name:'火焰引爆',icon:'emberburst',color:ELEMCOL.fire,cost:{},mana:30,radius:2.6,dmg:12,
     desc:'引爆目标身上所有灼烧层数，每层造成 12 火焰伤害。',w:0},
   sp_blizzard:{id:'sp_blizzard',kind:'instant',target:'self',shape:'global',elem:'frost',cls:'mage',core:true,sigil:true,
-    name:'暴风雪',icon:'snow',color:ELEMCOL.frost,cost:{},mana:45,dmg:26,castDelay:1.30,
+    name:'暴风雪',icon:'snow',color:ELEMCOL.frost,cost:{},mana:45,dmg:26,
     status:{kind:'chill',n:2},desc:'核心冰系法术：对所有敌人造成 26 冰霜伤害，附加 2 层冰缓。',w:0},
   sp_frostring:{id:'sp_frostring',kind:'instant',target:'self',shape:'self',elem:'frost',cls:'mage',core:true,sigil:true,
-    name:'冰封之环',icon:'snow',color:ELEMCOL.frost,cost:{},mana:30,radius:3.2,dmg:18,castDelay:1.00,
+    name:'冰封之环',icon:'snow',color:ELEMCOL.frost,cost:{},mana:30,radius:3.2,dmg:18,
     status:{kind:'freeze',n:1},desc:'核心冰系法术：冻结周围 3.2 格内敌人 1 秒并造成 18 冰霜伤害。',w:0},
   sp_magicmissile:{id:'sp_magicmissile',kind:'instant',target:'self',shape:'multi',elem:'arcane',cls:'mage',core:true,sigil:true,proj:true,
-    name:'魔法飞弹',icon:'rune',color:ELEMCOL.arcane,cost:{},mana:15,dmg:14,missiles:3,castDelay:.85,
+    name:'魔法飞弹',icon:'rune',color:ELEMCOL.arcane,cost:{},mana:15,dmg:14,missiles:3,
     status:{kind:'mark',n:1},desc:'核心奥术法术：向最近 3 个敌人各发射 1 枚 14 伤害飞弹。',w:0},
   sp_rock:{id:'sp_rock',kind:'instant',target:'point',shape:'single',sigil:true,proj:true,fx:'sp_rock',q:2,
-    name:'投石',icon:'stone',color:'#c8b89a',cost:{},radius:1.1,dmg:52,castDelay:.90,shotSpeed:4.5,
+    name:'投石',icon:'stone',color:'#c8b89a',cost:{},radius:1.1,dmg:52,castDelay:.9,shotSpeed:9,
     desc:'投出石块，命中造成 52 点物理伤害。单发高伤，施法延迟较长。',brief:'52 物理伤害',w:10,wNonMage:6},
   manawell:{id:'manawell',kind:'build',build:'manawell',cls:'mage',
     name:'法力之井',icon:'well',color:'#57e6ff',cost:{wood:10,crys:6},
@@ -164,15 +210,15 @@ const CDEFS={
     desc:'职业启动器：转职为法师，以法力施法。生命上限降低，手牌上限提高。',w:0},
   /* ---- 熔铸产物：只能由熔铸获得，不进奖励池，也不能再次作为熔铸源 ---- */
   fuse_steam:{id:'fuse_steam',kind:'instant',target:'point',shape:'point',elem:'fire',elem2:'frost',fuseOut:true,q:2,sigil:true,fx:'sp_emberburst',
-    name:'霜火交攻',icon:'steam',color:'#9ad7e8',cost:{},mana:30,radius:2.0,dmg:34,castDelay:.95,
+    name:'霜火交攻',icon:'steam',color:'#9ad7e8',cost:{},mana:30,radius:2.0,dmg:34,
     status:{kind:'burn',n:2},status2:{kind:'chill',n:2},
     desc:'指定区域 2 格内 34 点火焰伤害，附加 2 层灼烧与 2 层冰缓。霜火相激，可引爆蒸汽爆炸。',w:0},
   fuse_ember:{id:'fuse_ember',kind:'instant',target:'point',shape:'point',elem:'fire',elem2:'arcane',fuseOut:true,q:2,sigil:true,fx:'sp_emberburst',
-    name:'烬纹',icon:'emberburst',color:'#ff9d5c',cost:{},mana:30,radius:1.8,dmg:30,castDelay:.90,
+    name:'烬纹',icon:'emberburst',color:'#ff9d5c',cost:{},mana:30,radius:1.8,dmg:30,
     status:{kind:'burn',n:2},status2:{kind:'mark',n:1},
     desc:'指定区域 1.8 格内 30 点火焰伤害，附加 2 层灼烧与 1 层奥术标记。火与奥术共鸣，可引发共鸣扩散。',w:0},
   fuse_frostarc:{id:'fuse_frostarc',kind:'instant',target:'point',shape:'point',elem:'frost',elem2:'arcane',fuseOut:true,q:2,sigil:true,fx:'sp_frostbolt',
-    name:'霜纹',icon:'snow',color:'#9ecbff',cost:{},mana:30,radius:1.8,dmg:28,castDelay:.90,
+    name:'霜纹',icon:'snow',color:'#9ecbff',cost:{},mana:30,radius:1.8,dmg:28,
     status:{kind:'chill',n:2},status2:{kind:'mark',n:1},
     desc:'指定区域 1.8 格内 28 点冰霜伤害，附加 2 层冰缓与 1 层奥术标记。冰与奥术共鸣，可引发共鸣扩散。',w:0},
   fuse_focus:{id:'fuse_focus',kind:'instant',target:'self',fuseOut:true,q:2,
@@ -196,16 +242,15 @@ const CDEFS={
 /* 法术刻印：带 sigil 标记的卡 —— 既能装入法杖槽自动施放，也能当瞬发牌拖地释放。
    效果数值从武器攻击模板派生，避免同一份数值写两处。 */
 const SIGIL_SPELLS=[
-  {id:'sig_flame',from:'sp_fireball',name:'火焰法术',short:'火焰',icon:'flame',color:ELEMCOL.fire,mana:15,castDelay:.95,w:8,wNonMage:6},
-  {id:'sig_frost',from:'sp_frostbolt',name:'冰霜法术',short:'冰霜',icon:'snow',color:ELEMCOL.frost,mana:15,castDelay:.80,w:8,wNonMage:6},
-  {id:'sig_arcane',from:'sp_arcbolt',name:'奥术法术',short:'奥术',icon:'rune',color:ELEMCOL.arcane,mana:15,castDelay:.42,w:8,wNonMage:6}
+  {id:'sig_flame',from:'sp_fireball',name:'火焰法术',short:'火焰',icon:'flame',color:ELEMCOL.fire,mana:15,w:8,wNonMage:6},
+  {id:'sig_frost',from:'sp_frostbolt',name:'冰霜法术',short:'冰霜',icon:'snow',color:ELEMCOL.frost,mana:15,w:8,wNonMage:6},
+  {id:'sig_arcane',from:'sp_arcbolt',name:'奥术法术',short:'奥术',icon:'rune',color:ELEMCOL.arcane,mana:15,w:8,wNonMage:6}
 ];
 for(const s of SIGIL_SPELLS){
   const src=CDEFS[s.from];
   CDEFS[s.id]={id:s.id,kind:'instant',target:'point',sigil:true,short:s.short,
     fx:src.fx||src.id,
     shape:src.shape,elem:src.elem,radius:src.radius,dmg:src.dmg,spreadFire:src.spreadFire,status:src.status,proj:src.proj,
-    castDelay:s.castDelay,
     name:s.name,icon:s.icon,color:s.color,cost:{},mana:s.mana,
     desc:`${src.dmg} 点${ELEMNAME[src.elem]}伤害。`,
     brief:`${src.dmg} ${ELEMNAME[src.elem]}伤害`,w:s.w,wNonMage:s.wNonMage};
@@ -280,16 +325,17 @@ function fusionRecipesOf(id){
   return FUSION_RECIPES.filter(r=>fusionSide(r,'a',id)||fusionSide(r,'b',id));
 }
 /* 武器是局前选择、局内固定的基础攻击来源；法杖复用 CDEFS 中的攻击模板。
-   recharge = 一轮打完到队列回位的冷却；施放延迟由各法术卡的 castDelay 提供。 */
+   节奏参照 Noita：castDelay = 同一轮内两次施放之间的冷却；recharge = 一轮内所有法术施放完后的冷却，
+   队列回到第一槽再重来。剑一轮只有一次挥砍，故 castDelay=0、整段间隔落在 recharge 上。 */
 const WEAPONS={
   sword:{id:'sword',name:'剑',route:'近战路线',icon:'sword',color:'#ffb454',art:'assets/weapons/sword.svg',attack:'melee',slots:3,
     castDelay:0,recharge:.42,
-    desc:'挥砍、剑气、迅击。'},
-  flame:{id:'flame',name:'火焰法杖',route:'火焰路线',icon:'flame',color:ELEMCOL.fire,art:'assets/weapons/flame.svg',attack:'spell',spell:'sp_fireball',castDelay:0,recharge:1.05,slots:6,startSigils:['sig_flame'],
+    desc:'长矛突刺连段、横扫、蓄力穿刺与冲锋。'},
+  flame:{id:'flame',name:'火焰法杖',route:'火焰路线',icon:'flame',color:ELEMCOL.fire,art:'assets/weapons/flame.svg',attack:'spell',spell:'sp_fireball',castDelay:.95,recharge:1.05,slots:6,startSigils:['sig_flame'],
     desc:'范围灼烧，火焰蔓延至相邻敌人和树木。'},
-  frost:{id:'frost',name:'冰法杖',route:'冰霜路线',icon:'snow',color:ELEMCOL.frost,art:'assets/weapons/frost.svg',attack:'spell',spell:'sp_frostbolt',castDelay:0,recharge:.88,slots:6,startSigils:['sig_frost'],
+  frost:{id:'frost',name:'冰法杖',route:'冰霜路线',icon:'snow',color:ELEMCOL.frost,art:'assets/weapons/frost.svg',attack:'spell',spell:'sp_frostbolt',castDelay:.80,recharge:.88,slots:6,startSigils:['sig_frost'],
     desc:'范围冰缓，叠加减速控制敌群。'},
-  arcane:{id:'arcane',name:'奥术法杖',route:'奥术路线',icon:'rune',color:ELEMCOL.arcane,art:'assets/weapons/arcane.svg',attack:'spell',spell:'sp_arcbolt',castDelay:0,recharge:.46,slots:6,startSigils:['sig_arcane'],
+  arcane:{id:'arcane',name:'奥术法杖',route:'奥术路线',icon:'rune',color:ELEMCOL.arcane,art:'assets/weapons/arcane.svg',attack:'spell',spell:'sp_arcbolt',castDelay:.42,recharge:.46,slots:6,startSigils:['sig_arcane'],
     desc:'高频打击单个目标，附加奥术标记。'}
 };
 const WEAPON_IDS=Object.keys(WEAPONS);
@@ -305,20 +351,11 @@ const SIGILS={
   scatter:{id:'scatter',n:'二叉',short:'二叉',icon:'sigScatter',color:'#ffb454',op:'fan',copies:2,spread:90,dmgB:.55,mana:5},
   trident:{id:'trident',n:'三叉',short:'三叉',icon:'sigTrident',color:'#c9a8ff',op:'fan',copies:3,spread:20,dmgB:.45,mana:5}
 };
-/* 可当功能刻印的法术：本身是可主动施放的牌，挂在法术右侧时按 op 改写左侧法术。
-   与 SIGILS 分开，避免污染刻印种类计数与卡面（两者保留）。数值读 CDEFS 自身。 */
-const SPELL_SIGIL_OPS={sp_emberburst:'ember',siphon:'siphon'};
 const SIGIL_IDS=Object.keys(SIGILS);
 // 文案实时派生：改数值即改描述，避免与表漂移
 /* 刻印文案直接从 SIGILS 派生：迅捷只压整轮充能，换算成充能降幅展示（出手频率等效 +spd）。 */
 const sigilDesc=id=>{
-  const s=SIGILS[id];
-  if(!s){
-    const d=CDEFS[id];
-    if(!d||!d.sigil)return '';
-    if(d.sigilBrief)return d.sigilBrief;   // 纯功能刻印：文案独立于主动法术描述
-    return `武器攻击：${d.brief}`;
-  }
+  const s=SIGILS[id];if(!s)return CDEFS[id]&&CDEFS[id].sigil?`武器攻击：${CDEFS[id].brief}`:'';
   const fx=s.op==='fan'?`左侧相邻法术分裂 ${s.copies} 发，±${(s.copies-1)*s.spread/2}°，总伤害 ×${(1+(s.copies-1)*s.dmgB).toFixed(2)}`
     :s.op==='repeat'?`左侧相邻法术错峰补发 ${s.copies-1} 次，每次 ${Math.round(s.dmgB*100)}% 伤害`
     :s.dmg!=null?`武器伤害 +${Math.round(s.dmg*100)}%`
@@ -333,12 +370,10 @@ const sigilMeta=id=>{
   return null;
 };
 const isSigilId=id=>!!(SIGILS[id]||(CDEFS[id]&&CDEFS[id].sigil));
-/* 全部能装武器槽的刻印卡：数值刻印 + 法术刻印 + 双形态刻印，统一从卡的身份派生。 */
-const ALL_SIGIL_IDS=CIDS.filter(isSigilId);
 for(const id of SIGIL_IDS){CDEFS[id].desc=sigilDesc(id);CDEFS[id].brief=sigilDesc(id);}
 // 手牌短文案：一次性注入到卡牌自身，显示层只读 def.brief，不再依赖独立表
 const CARD_BRIEF={
-  wall:'阻挡雾裔，卡牌可循环。',tower:'自动射击附近雾裔。',totem:'持续恢复附近玩家生命。',cannon:'范围爆炸伤害。',
+  wall:'阻挡雾裔，卡牌可循环。',tower:'自动射击 · 点塔身换攻击方式/升级。',totem:'持续恢复附近玩家生命。',cannon:'范围爆炸伤害。',
   rain:'范围箭雨伤害。',mine:'范围伤害并击退。',spring:'恢复 45 点生命。',mend:'修复核心与建筑。',ward:'获得 4 秒无敌。',
   tactic:'抽取 2 张牌。',surge:'回满资源并重置冲刺。',expand:'手牌上限 +1。',
   salvage5:'拖到手牌上拆解 · 回收率 +5%。',salvage10:'拖到手牌上拆解 · 回收率 +10%。',salvage20:'拖到手牌上拆解 · 回收率 +20%。',
@@ -418,8 +453,10 @@ function weaponTags(w){
   return t;
 }
 const sigilTags=s=>[...(s.dmg!=null?['amp']:s.spd!=null?['atkspd']:['extra']),'sigil'];
-const RESNAME={wood:'木',stone:'石',crys:'晶'};
-const RESCOL={wood:'#e0b070',stone:'#b9c4c9',crys:'#57e6ff'};
+const RESNAME={wood:'木',stone:'石',crys:'晶',crysP:'紫晶'};
+const RESCOL={wood:'#e0b070',stone:'#b9c4c9',crys:'#57e6ff',crysP:'#b48cff'};
+// 背包资源键序：HUD / 存档回填共用，新增资源只改这一处
+const RES_KEYS=['wood','stone','crys','crysP'];
 const manaLabel=(full=false)=>isMage()?(full?'法力':'法'):(full?'雾能':'雾');
 const costStr=def=>{
   const parts=[];
@@ -436,7 +473,7 @@ const costHtml=(def,compact=false)=>{
   }
   for(const k of Object.keys(def.cost||{})){
     if(compact){
-      const label=k==='wood'?'木材':k==='stone'?'石料':'雾晶';
+      const label={wood:'木材',stone:'石料',crys:'雾晶',crysP:'紫雾晶'}[k]||'雾晶';
       parts.push(`<b data-k="${k}" title="${def.cost[k]}${label}" style="color:${RESCOL[k]}">${svg(k,12)}${def.cost[k]}</b>`);
     }else parts.push(`<b data-k="${k}" style="color:${RESCOL[k]}">${def.cost[k]}${RESNAME[k]}</b>`);
   }

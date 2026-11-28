@@ -3,21 +3,7 @@
    雾海方舟
    资源即费用 / 拖拽或点选落地 / 白红预览 / 黎明抽牌与祝福
 ========================================================== */
-const TAU=Math.PI*2,TW=64,TH=32;
-// 场地半径的唯一配置真源：所有地形阈值、出生点、节点密度与扩张规则都从这里推导
-const FIELD={
-  baseLand:15.6,sandWidth:1.7,coreSafe:4.5,edgeInset:3.3,edgeFallbackInset:6.6,minEdgeSpawns:8,
-  noiseScale:.33,noiseAmp:2.6,nodeSpacing:1.8,nodeTries:1200,
-  nodeCounts:{tree:24,rock:14,crys:10},nodeMinD:{tree:4.2,rock:4.6,crys:7},
-  period:14,delta:2,maxRadius:100,margin:2,chunk:32,maxNodes:3000,revealTime:1.5
-};
-const maxLevel=()=>Math.ceil((FIELD.maxRadius-FIELD.baseLand)/FIELD.delta);
-const levelForDay=d=>clamp(Math.floor((d-1)/FIELD.period),0,maxLevel());
-const radiusForLevel=l=>Math.min(FIELD.maxRadius,FIELD.baseLand+l*FIELD.delta);
-const BASE_GRID=2*Math.ceil(FIELD.baseLand+FIELD.sandWidth+FIELD.margin),CEN=BASE_GRID/2;
-const gridFor=r=>Math.max(BASE_GRID,2*Math.ceil(r+FIELD.sandWidth+FIELD.margin));
-const offFor=r=>gridFor(r)/2-CEN;
-let GRID=BASE_GRID,NN=GRID*GRID,OFF=0;
+const TAU=Math.PI*2,TW=64,TH=32,GRID=40,CEN=GRID/2,NN=GRID*GRID;
 const clamp=(v,a,b)=>v<a?a:v>b?b:v,lerp=(a,b,t)=>a+(b-a)*t;
 const rand=(a=1,b)=>b===undefined?Math.random()*a:a+Math.random()*(b-a);
 const irand=(a,b)=>Math.floor(rand(a,b+1));
@@ -35,7 +21,7 @@ const SAVE_KEY='arkmist_v3';
 // seen 计数抽屉白名单：新增一类统计只在这里登记一次，初始化 / 校验 / 拷贝三处共用
 const SEEN_KEYS=['foe','build','card','play','sigil'];
 let save={embers:0,bless:{blade:0,iron:0,stock:0},best:{nights:0,kills:0,wins:0},
-  seen:Object.fromEntries(SEEN_KEYS.map(k=>[k,{}])),diff:'std',muted:false,weapon:'sword'};
+  seen:Object.fromEntries(SEEN_KEYS.map(k=>[k,{}])),diff:'std',muted:false,weapon:'sword',shake:true};
 function persist(){
   try{localStorage.setItem(SAVE_KEY,JSON.stringify(save));return true;}
   catch(e){
@@ -81,6 +67,7 @@ function loadSave(){
   if(!p)return;
   if(Number.isFinite(p.embers)&&p.embers>=0)save.embers=Math.floor(p.embers);
   if(typeof p.muted==='boolean')save.muted=p.muted;
+  if(typeof p.shake==='boolean')save.shake=p.shake;
   if(typeof p.diff==='string'&&Object.prototype.hasOwnProperty.call(DIFFS,p.diff))save.diff=p.diff;
   if(typeof p.weapon==='string')save.weapon=p.weapon;
   if(p.bless&&typeof p.bless==='object')for(const k in BLESS){
@@ -129,8 +116,6 @@ function validateSlot(s){
   if(!Number.isInteger(n.seed))return false;
   if(!n.S||typeof n.S!=='object'||!n.P||typeof n.P!=='object'||!n.res||typeof n.res!=='object')return false;
   if(!n.S.stats||typeof n.S.stats!=='object'||!n.P.aff||typeof n.P.aff!=='object'||!n.P.stacks||typeof n.P.stacks!=='object')return false;
-  // fieldLevel 是后加字段：缺失视为旧档，存在时必须合法，避免坏档绕过半径重建
-  if(n.S.fieldLevel!==undefined&&(!Number.isInteger(n.S.fieldLevel)||n.S.fieldLevel<0||n.S.fieldLevel>maxLevel()))return false;
   if(![n.P.hp,n.P.maxHp,n.P.en,n.P.maxEn,n.S.timeLeft,n.S.day].every(Number.isFinite))return false;
   const d=n.DECK;
   if(!d||typeof d!=='object'||!['draw','hand','discard'].every(k=>Array.isArray(d[k])&&d[k].every(_slotCardOK)))return false;
@@ -138,7 +123,7 @@ function validateSlot(s){
   if(!Array.isArray(n.P.sigils)||n.P.sigils.length>weaponDef(n.P.weapon).slots||!n.P.sigils.every(c=>c===null||_slotCardOK(c)))return false;
   if(!Number.isInteger(d.max)||!Number.isInteger(d.uid))return false;
   if(!['nodes','fogBlobs','builds','foes','warns','shots'].every(k=>Array.isArray(n[k])))return false;
-  if(n.foes.length>SLOT_FOE_CAP||n.shots.length>240||n.warns.length>80||n.nodes.length>FIELD.maxNodes)return false;
+  if(n.foes.length>SLOT_FOE_CAP||n.shots.length>240||n.warns.length>80||n.nodes.length>240)return false;
   if(!n.core||typeof n.core!=='object'||!Number.isFinite(n.core.hp)||!Number.isFinite(n.core.max))return false;
   return true;
 }
@@ -217,6 +202,7 @@ cannon:'<circle cx="12" cy="14" r="5"/><path d="M12 9V3M9 4l3-1 3 1M7 21h10M12 1
 wood:'<path d="M4 14l8-9 8 9M7 14h10v6H7zM12 5v4"/>',
 stone:'<path d="M7 4h8l5 6-3 10H7L4 10l3-6zM7 4l3 6h7M4 10h6l-3 10"/>',
 crys:'<path d="M12 2l5 7-5 13-5-13 5-7zM7 9h10M12 2v20"/>',
+crysP:'<path d="M12 2l5 7-5 13-5-13 5-7zM7 9h10M12 2v20"/>',
 rain:'<path d="M5 4h14M7 8l-2 6M12 8l-2 8M17 8l-2 6M4 20h16"/>',
 mine:'<circle cx="12" cy="14" r="6"/><path d="M12 8V3M9 4l3-1 3 1M12 14l3-3"/>',
 heal:'<path d="M12 21C6 16 3 12 3 8.5A4.5 4.5 0 0112 6a4.5 4.5 0 019 2.5C21 12 18 16 12 21z"/><path d="M12 9v6M9 12h6"/>',
